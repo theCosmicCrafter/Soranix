@@ -3937,8 +3937,10 @@ async function loadLocalMilkdropPresets(rescan = false) {
   try {
     const result = await window.desktop.milkdrop(rescan ? 'rescan' : 'scan');
     const entries = result?.entries || [];
+    const currentName = MD.names[MD.idx];
     for (const entry of entries) if (entry?.name && entry.preset) MD.presets[entry.name] = entry.preset;
     MD.names = Object.keys(MD.presets).sort((a, b) => a.localeCompare(b));
+    if (currentName && MD.names.includes(currentName)) MD.idx = MD.names.indexOf(currentName);
     MD.localLoaded = true;
     MD.localCount = entries.length;
     MD.quarantined = (result?.quarantine || []).length;
