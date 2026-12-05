@@ -59,7 +59,13 @@ async function main() {
     ws.addEventListener('open', resolve, { once: true });
     ws.addEventListener('error', reject, { once: true });
   });
-  const response = await evaluate(ws, 'window.desktop && window.desktop.milkdrop ? window.desktop.milkdrop("rescan") : Promise.reject(new Error("desktop milkdrop bridge missing"))');
+  let response = null;
+  for (let i = 0; i < 50; i++) {
+    response = await evaluate(ws, 'window.desktop && window.desktop.milkdrop ? window.desktop.milkdrop("rescan") : Promise.reject(new Error("desktop milkdrop bridge missing"))');
+    if (!response?.exceptionDetails) break;
+    if (!JSON.stringify(response.exceptionDetails).includes('desktop milkdrop bridge missing')) break;
+    await sleep(200);
+  }
   if (response?.exceptionDetails) throw new Error('renderer exception: ' + JSON.stringify(response.exceptionDetails));
   const result = response?.result?.value;
   assert(result && Array.isArray(result.entries), 'milkdrop scan returned no entries array: ' + JSON.stringify(response));
