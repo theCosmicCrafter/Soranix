@@ -48,7 +48,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'app.js', 'ytm.js', 'skin.js', 'audio-telemetry.js', 'shader-core.js', 'style.css', 'manifest.json']);
+const PUBLIC = new Set(['index.html', 'app.js', 'ytm.js', 'skin.js', 'audio-telemetry.js', 'shader-core.js', 'shaders/shader-pack.js', 'style.css', 'manifest.json']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.js$/.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';

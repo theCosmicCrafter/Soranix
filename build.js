@@ -36,6 +36,7 @@ fs.copyFileSync(path.join(ROOT, 'helpers', 'clip.exe'), path.join(appDir, 'helpe
 fs.mkdirSync(path.join(appDir, 'vendor'), { recursive: true });
 for (const f of fs.readdirSync(path.join(ROOT, 'vendor')))
   fs.copyFileSync(path.join(ROOT, 'vendor', f), path.join(appDir, 'vendor', f));
+if (fs.existsSync(path.join(ROOT, 'shaders'))) fs.cpSync(path.join(ROOT, 'shaders'), path.join(appDir, 'shaders'), { recursive: true });
 for (const name of RUNTIME_PACKAGES) {
   const src = path.join(ROOT, 'node_modules', name);
   if (fs.existsSync(src)) fs.cpSync(src, path.join(appDir, 'node_modules', name), { recursive: true });

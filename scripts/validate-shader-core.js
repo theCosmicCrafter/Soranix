@@ -21,7 +21,15 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
   win.webContents.on('console-message', (_e, _level, message) => console.log('[renderer]', message));
+  win.webContents.on('render-process-gone', (_e, details) => finish(1, 'shader-core validation renderer crashed: ' + JSON.stringify(details)));
+  win.webContents.on('unresponsive', () => finish(1, 'shader-core validation renderer became unresponsive'));
   await win.loadFile(path.join(__dirname, 'validate-shader-core.html'));
+  const argValue = name => {
+    const i = process.argv.indexOf(name);
+    return i >= 0 ? Number(process.argv[i + 1]) : 0;
+  };
+  const start = argValue('--start');
+  const end = argValue('--end');
   try {
     const result = await win.webContents.executeJavaScript(`(async () => {
       const canvas = document.createElement('canvas');
@@ -41,11 +49,21 @@ app.whenReady().then(async () => {
         waveform,
       };
       const results = [];
-      for (const entry of window.SORANIX_SHADER_MANIFEST) {
-        await core.setShader(entry.id);
-        const first = core.render(telemetry);
-        const second = core.render(telemetry);
-        results.push({ id: entry.id, first, second });
+      const shaderEntries = window.SORANIX_SHADER_MANIFEST.slice(${start}, ${end} || undefined);
+      for (const entry of shaderEntries) {
+        try {
+          await core.setShader(entry.id);
+          const first = core.render(telemetry);
+          const second = core.render(telemetry);
+          results.push({ id: entry.id, first, second });
+          if (core.activeKey && core.programs.has(core.activeKey)) {
+            core.gl.deleteProgram(core.programs.get(core.activeKey));
+            core.programs.delete(core.activeKey);
+          }
+          if (results.length % 20 === 0) console.log('validated ' + results.length + ' shaders');
+        } catch (e) {
+          results.push({ id: entry.id, first: false, second: false, error: e?.message || String(e) });
+        }
       }
       core.addShader({
         id: 'shadertoy-normalization-smoke',
@@ -55,13 +73,13 @@ app.whenReady().then(async () => {
       await core.setShader('shadertoy-normalization-smoke');
       const normalizedRender = core.render(telemetry);
       results.push({ id: 'shadertoy-normalization-smoke', first: normalizedRender, second: true });
-      return { count: results.length, failures: results.filter(x => !x.first || !x.second).map(x => x.id) };
+      return { count: results.length, total: window.SORANIX_SHADER_MANIFEST.length + 1, failures: results.filter(x => !x.first || !x.second).map(x => ({ id: x.id, error: x.error || 'render returned false' })) };
     })()`);
-    if (!result.count || result.failures.length) finish(1, 'shader-core validation failed: ' + JSON.stringify(result));
+    if (!result.count || result.failures.length) finish(1, 'shader-core validation failed: ' + JSON.stringify({ count: result.count, failureCount: result.failures.length, failures: result.failures.slice(0, 20) }));
     finish(0, `shader-core validation passed: ${result.count} shaders compiled and rendered twice`);
   } catch (e) {
     finish(1, 'shader-core validation failed: ' + (e?.message || e));
   }
 });
 
-setTimeout(() => finish(2, 'shader-core validation timed out'), 20000);
+setTimeout(() => finish(2, 'shader-core validation timed out'), 180000);

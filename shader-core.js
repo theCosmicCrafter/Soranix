@@ -228,7 +228,7 @@ class SoranixShaderCore {
     this.locations = new WeakMap();
     this.makeGeometry();
     this.makeStaticTextures();
-    for (const shader of BUILTIN_SHADERS) this.addShader(shader);
+    for (const shader of [...BUILTIN_SHADERS, ...(window.SORANIX_SHADER_PACK || [])]) this.addShader(shader);
   }
 
   makeGeometry() {
@@ -471,6 +471,6 @@ class SoranixShaderCore {
 }
 
 window.SoranixShaderCore = SoranixShaderCore;
-window.SORANIX_SHADER_MANIFEST = BUILTIN_SHADERS.map(({ source, ...entry }) => entry);
+window.SORANIX_SHADER_MANIFEST = [...BUILTIN_SHADERS, ...(window.SORANIX_SHADER_PACK || [])].map(({ source, ...entry }) => entry);
 window.soranixNormalizeShaderSource = normalizeShaderSource;
 })();
