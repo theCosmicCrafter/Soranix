@@ -3892,7 +3892,7 @@ function shaderPreset(i) {
   MD.shaderIdx = (i + MD.shaderNames.length) % MD.shaderNames.length;
   const id = MD.shaderNames[MD.shaderIdx];
   MD.shader.setShader(id).then(entry => {
-    if (MD.shaderNames[MD.shaderIdx] !== id) return;
+    if (MD.engine !== 'shader' || MD.shaderNames[MD.shaderIdx] !== id) return;
     $('#md-name').textContent = entry.title || id;
     $('#md-name').title = id;
     MD.autoAt = performance.now();
@@ -3926,6 +3926,9 @@ async function setVisualEngine(engine) {
     const name = MD.names[MD.idx];
     $('#md-name').textContent = name;
     $('#md-name').title = name;
+  } else if (engine === 'shader' && MD.shader?.active) {
+    $('#md-name').textContent = MD.shader.active.title || MD.shader.active.id;
+    $('#md-name').title = MD.shader.active.id;
   }
   if (isShown('md') && await ensureVisualEngine() && !MD.raf) MD.raf = requestAnimationFrame(mdFrame);
 }
