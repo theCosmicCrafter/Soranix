@@ -2,6 +2,7 @@
 // Example: node scripts\import-shader-art-studio.js --input ..\Shader-Art-Studio\shaders-data.js --dry-run
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 function args() {
   const out = { output: path.join('shaders', 'sources'), manifest: path.join('shaders', 'manifest.json'), pack: path.join('shaders', 'shader-pack.js') };
@@ -16,7 +17,7 @@ function log(event, data = {}) { console.log(JSON.stringify({ event, ...data }))
 function slug(x) {
   return String(x || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'unnamed';
 }
-const CONTRACT_NAMES = 'time|delta|resolution|speed|glow|bass|mid|treble|energy|beat|mood|spectrum|aiTex|aiMix|prevFrame';
+const CONTRACT_NAMES = 'time|delta|resolution|speed|glow|bass|mid|treble|energy|beat|mood|spectrum|aiTex|aiTexPrev|aiTexMorph|aiMix|prevFrame';
 const UNIFORM_CONTRACT = `uniform float u_time;
 uniform float u_delta;
 uniform vec2 u_resolution;
@@ -30,6 +31,8 @@ uniform float u_beat;
 uniform float u_mood;
 uniform sampler2D u_spectrum;
 uniform sampler2D u_aiTex;
+uniform sampler2D u_aiTexPrev;
+uniform float u_aiTexMorph;
 uniform float u_aiMix;
 uniform sampler2D u_prevFrame;
 `;
@@ -40,6 +43,7 @@ function normalizeShaderSource(source) {
     .replace(/\biResolution\b/g, 'u_resolution')
     .replace(/\biChannel0\b/g, 'u_aiTex')
     .replace(/\btexture2D\s*\(/g, 'texture(')
+    .replace(/\btexture\s*\(\s*u_aiTex\s*,/g, 'soranixAiTex(')
     .replace(/\bgl_FragColor\b/g, 'fragColor');
   body = body.replace(/^\s*#version[^\n]*\n?/gm, '');
   body = body.replace(/^\s*precision\s+\w+\s+float\s*;\s*$/gm, '');
@@ -77,8 +81,11 @@ function main() {
     for (let n = 2; used.has(id); n++) id = 'sas-' + slug(item.id) + '-' + n;
     used.add(id);
     const tags = [...new Set([item.category, item.folder, ...(item.tags || [])].filter(Boolean).map(x => slug(x)))];
+    const source = normalizeShaderSource(item.code);
     return {
       id,
+      sourceFile: id + '.frag',
+      sha256: crypto.createHash('sha256').update(source, 'utf8').digest('hex'),
       title: String(item.name || item.id).replace(/^[^\w\s]+\s*/, '').trim() || item.id,
       author: 'theCosmicCrafter',
       entryPath: `shaders/sources/${id}.frag`,
@@ -91,7 +98,7 @@ function main() {
       sourceId: item.id,
       sourceNumber: item.number || String(index + 1),
       category: item.category || 'uncategorized',
-      source: normalizeShaderSource(item.code),
+      source,
     };
   });
   const manifest = {

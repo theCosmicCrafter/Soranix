@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onMilkdrop: cb => ipcRenderer.on('milkdrop-event', (_e, m) => cb(m)),
   // local ComfyUI / StreamDiffusion texture frames from ws://127.0.0.1:8765/tex-stream
   onAiTexture: cb => ipcRenderer.on('ai-texture-frame', (_e, m) => cb(m)),
+  gpuMemory: () => ipcRenderer.invoke('gpu-memory'),
   // Links: follow a short link, the link Soranix was started with, watch the clipboard for copied
   // music links (and their notification), send spotify: links to Soranix (on / off)
   resolveLink: url => ipcRenderer.invoke('resolve-link', url),

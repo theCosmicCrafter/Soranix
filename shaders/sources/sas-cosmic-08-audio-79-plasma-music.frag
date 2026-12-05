@@ -15,6 +15,8 @@ uniform float u_beat;
 uniform float u_mood;
 uniform sampler2D u_spectrum;
 uniform sampler2D u_aiTex;
+uniform sampler2D u_aiTexPrev;
+uniform float u_aiTexMorph;
 uniform float u_aiMix;
 uniform sampler2D u_prevFrame;
 

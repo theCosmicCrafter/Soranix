@@ -27,8 +27,16 @@ uniform float u_beat;
 uniform float u_mood;
 uniform sampler2D u_spectrum;
 uniform sampler2D u_aiTex;
+uniform sampler2D u_aiTexPrev;
+uniform float u_aiTexMorph;
 uniform float u_aiMix;
 uniform sampler2D u_prevFrame;
+`;
+
+const AI_MORPH_HELPER = `
+vec4 soranixAiTex(vec2 uv) {
+  return mix(texture(u_aiTexPrev, uv), texture(u_aiTex, uv), clamp(u_aiTexMorph, 0.0, 1.0));
+}
 `;
 
 const COPY_FRAGMENT = `#version 300 es
@@ -38,15 +46,48 @@ uniform sampler2D u_tex;
 uniform sampler2D u_extTex;
 uniform float u_extMix;
 uniform float u_glow;
+uniform float u_time;
+uniform vec2 u_resolution;
+uniform float u_bass;
+uniform float u_mid;
+uniform float u_treble;
+uniform float u_beat;
+uniform float u_mood;
 out vec4 fragColor;
 vec3 acesFilmic(vec3 x) {
   const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
+vec3 sampleComposite(vec2 uv) {
+  vec3 shaderColor = texture(u_tex, uv).rgb;
+  vec3 externalColor = texture(u_extTex, uv).rgb;
+  return mix(shaderColor, externalColor, clamp(u_extMix, 0.0, 1.0));
+}
+vec3 hueRotate(vec3 color, float angle) {
+  float c = cos(angle), s = sin(angle);
+  return vec3(
+    dot(color, vec3(0.299 + 0.701 * c + 0.168 * s, 0.587 - 0.587 * c + 0.330 * s, 0.114 - 0.114 * c - 0.497 * s)),
+    dot(color, vec3(0.299 - 0.299 * c - 0.328 * s, 0.587 + 0.413 * c + 0.035 * s, 0.114 - 0.114 * c + 0.292 * s)),
+    dot(color, vec3(0.299 - 0.299 * c + 1.250 * s, 0.587 - 0.588 * c - 1.050 * s, 0.114 + 0.886 * c - 0.203 * s))
+  );
+}
 void main() {
-  vec3 shaderColor = texture(u_tex, v_uv).rgb;
-  vec3 externalColor = texture(u_extTex, v_uv).rgb;
-  vec3 color = mix(shaderColor, externalColor, clamp(u_extMix, 0.0, 1.0)) * max(0.0, u_glow);
+  // Cosmic VFX post patterns translated to the compositor: wave displacement,
+  // scanline band shear, chromatic split and slow hue rotation.
+  vec2 uv = v_uv;
+  vec2 centered = uv - 0.5;
+  float radius = length(centered);
+  uv += centered * radius * u_bass * 0.018;
+  uv.x += sin(uv.y * 18.8496 + u_time * 3.0) * u_mid * 0.004;
+  float band = step(0.82, fract(uv.y * 18.0 + u_time * 1.7));
+  uv.x += band * sin(u_time * 5.0 + uv.y * 90.0) * u_beat * 0.0035;
+  vec2 chroma = vec2(u_treble * (0.0015 + 0.0015 * sin(u_time * 3.0)), 0.0);
+  vec3 color;
+  color.r = sampleComposite(uv + chroma).r;
+  color.g = sampleComposite(uv).g;
+  color.b = sampleComposite(uv - chroma).b;
+  color = hueRotate(color, u_mood * 0.22 + sin(u_time * 0.11) * 0.035);
+  color *= max(0.0, u_glow);
   fragColor = vec4(acesFilmic(color), 1.0);
 }`;
 
@@ -182,12 +223,13 @@ function normalizeShaderSource(source) {
     .replace(/\biResolution\b/g, 'u_resolution')
     .replace(/\biChannel0\b/g, 'u_aiTex')
     .replace(/\btexture2D\s*\(/g, 'texture(')
+    .replace(/\btexture\s*\(\s*u_aiTex\s*,/g, 'soranixAiTex(')
     .replace(/\bgl_FragColor\b/g, 'fragColor');
   body = body.replace(/^#version[^\n]*\n?/, '').trim();
   body = body.replace(/^\s*precision\s+\w+\s+float\s*;\s*$/gm, '');
   body = body.replace(/^\s*in\s+vec2\s+v_uv\s*;\s*$/gm, '');
   body = body.replace(/^\s*out\s+vec4\s+fragColor\s*;\s*$/gm, '');
-  body = body.replace(/^\s*uniform\s+(?:float|vec2|sampler2D)\s+u_(?:time|delta|resolution|speed|glow|bass|mid|treble|energy|beat|mood|spectrum|aiTex|aiMix|prevFrame)\s*;\s*$/gm, '');
+  body = body.replace(/^\s*uniform\s+(?:float|vec2|sampler2D)\s+u_(?:time|delta|resolution|speed|glow|bass|mid|treble|energy|beat|mood|spectrum|aiTex|aiTexPrev|aiTexMorph|aiMix|prevFrame)\s*;\s*$/gm, '');
   const usesMainImage = /\bmainImage\s*\(/.test(body);
   const hasMain = /\bvoid\s+main\s*\(/.test(body);
   if (usesMainImage && !hasMain) {
@@ -203,6 +245,7 @@ precision highp float;
 in vec2 v_uv;
 out vec4 fragColor;
 ${UNIFORM_CONTRACT}
+${AI_MORPH_HELPER}
 ${body.trim()}`;
 }
 
@@ -220,6 +263,8 @@ class SoranixShaderCore {
     this.startedAt = performance.now();
     this.lastAt = 0;
     this.frameNumber = 0;
+    this.frameTimes = [];
+    this.frameTimeCursor = 0;
     this.readTarget = null;
     this.writeTarget = null;
     this.targetKind = '';
@@ -228,6 +273,8 @@ class SoranixShaderCore {
     this.aiMix = options.aiMix ?? 0;
     this.aiTextures = null;
     this.aiTextureSize = null;
+    this.aiPixels = null;
+    this.aiMorphStartedAt = 0;
     this.aiPbos = null;
     this.aiPboIndex = 0;
     this.externalTexture = null;
@@ -270,9 +317,18 @@ class SoranixShaderCore {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE,
-      new Uint8Array([18, 8, 34, 255, 34, 12, 58, 255, 8, 28, 42, 255, 22, 10, 48, 255]));
+    const initialAiPixels = new Uint8Array([18, 8, 34, 255, 34, 12, 58, 255, 8, 28, 42, 255, 22, 10, 48, 255]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, initialAiPixels);
     this.aiTextureSize = '2x2';
+    this.aiPixels = initialAiPixels;
+
+    this.aiTexturePrev = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.aiTexturePrev);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, initialAiPixels);
 
     this.externalTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.externalTexture);
@@ -395,7 +451,7 @@ class SoranixShaderCore {
     if (this.locations.has(program)) return this.locations.get(program);
     const gl = this.gl, names = [
       'u_time', 'u_delta', 'u_resolution', 'u_speed', 'u_glow', 'u_bass', 'u_mid', 'u_treble',
-      'u_energy', 'u_beat', 'u_mood', 'u_spectrum', 'u_aiTex', 'u_aiMix', 'u_prevFrame', 'u_tex', 'u_extTex', 'u_extMix',
+      'u_energy', 'u_beat', 'u_mood', 'u_spectrum', 'u_aiTex', 'u_aiTexPrev', 'u_aiTexMorph', 'u_aiMix', 'u_prevFrame', 'u_tex', 'u_extTex', 'u_extMix',
     ];
     const out = {};
     for (const name of names) out[name] = gl.getUniformLocation(program, name);
@@ -430,6 +486,7 @@ class SoranixShaderCore {
     const gl = this.gl, data = pixels instanceof Uint8Array ? pixels : new Uint8Array(pixels);
     if (data.length < width * height * 4) return false;
     const sizeKey = width + 'x' + height;
+    const hadSameSize = this.aiTextureSize === sizeKey;
     gl.bindTexture(gl.TEXTURE_2D, this.aiTexture);
     if (sizeKey !== this.aiTextureSize) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -439,9 +496,15 @@ class SoranixShaderCore {
     const pbo = this.aiPbos[this.aiPboIndex];
     this.aiPboIndex = (this.aiPboIndex + 1) % this.aiPbos.length;
     const bytes = width * height * 4;
+    if (this.aiPixels && hadSameSize) {
+      gl.bindTexture(gl.TEXTURE_2D, this.aiTexturePrev);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.aiPixels);
+      gl.bindTexture(gl.TEXTURE_2D, this.aiTexture);
+    }
+    this.aiPixels = data.slice(0, bytes);
+    this.aiMorphStartedAt = performance.now();
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
-    gl.bufferData(gl.PIXEL_UNPACK_BUFFER, bytes, gl.STREAM_DRAW);
-    gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, data.subarray(0, bytes));
+    gl.bufferData(gl.PIXEL_UNPACK_BUFFER, data.subarray(0, bytes), gl.STREAM_DRAW);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -460,7 +523,17 @@ class SoranixShaderCore {
     return true;
   }
 
+  performanceStats() {
+    const samples = this.frameTimes.filter(x => x > 0).sort((a, b) => a - b);
+    if (!samples.length) return { frames: 0, avgMs: 0, p95Ms: 0, p99Ms: 0, fps: 0 };
+    const pick = q => samples[Math.min(samples.length - 1, Math.floor(samples.length * q))];
+    const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+    const elapsedSeconds = Math.max(0.001, (performance.now() - this.startedAt) / 1000);
+    return { frames: this.frameNumber, samples: samples.length, avgMs: +avg.toFixed(3), p95Ms: +pick(0.95).toFixed(3), p99Ms: +pick(0.99).toFixed(3), fps: +(this.frameNumber / elapsedSeconds).toFixed(1) };
+  }
+
   render(telemetry = null, controls = {}) {
+    const renderStarted = performance.now();
     if (!this.program || !this.active) return false;
     const gl = this.gl;
     const { width, height } = this.resizeCanvas();
@@ -497,6 +570,8 @@ class SoranixShaderCore {
     this.bindTexture(0, this.spectrumTexture, u.u_spectrum);
     this.bindTexture(1, this.aiTexture, u.u_aiTex);
     this.bindTexture(2, this.readTarget.texture, u.u_prevFrame);
+    this.bindTexture(3, this.aiTexturePrev, u.u_aiTexPrev);
+    if (u.u_aiTexMorph) gl.uniform1f(u.u_aiTexMorph, this.aiMorphStartedAt ? Math.min(1, (now - this.aiMorphStartedAt) / 400) : 1);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
@@ -509,6 +584,13 @@ class SoranixShaderCore {
     this.bindTexture(1, this.externalTexture, cu.u_extTex);
     if (cu.u_extMix) gl.uniform1f(cu.u_extMix, this.externalMix);
     if (cu.u_glow) gl.uniform1f(cu.u_glow, this.glow);
+    if (cu.u_time) gl.uniform1f(cu.u_time, ((now - this.startedAt) / 1000) * this.speed);
+    if (cu.u_resolution) gl.uniform2f(cu.u_resolution, width, height);
+    if (cu.u_bass) gl.uniform1f(cu.u_bass, bands.bass || 0);
+    if (cu.u_mid) gl.uniform1f(cu.u_mid, bands.mid || 0);
+    if (cu.u_treble) gl.uniform1f(cu.u_treble, bands.treble || 0);
+    if (cu.u_beat) gl.uniform1f(cu.u_beat, telemetry?.beat_impulse || 0);
+    if (cu.u_mood) gl.uniform1f(cu.u_mood, telemetry?.mood_slow || 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
 
@@ -516,6 +598,8 @@ class SoranixShaderCore {
     this.readTarget = this.writeTarget;
     this.writeTarget = swap;
     this.frameNumber++;
+    this.frameTimes[this.frameTimeCursor] = performance.now() - renderStarted;
+    this.frameTimeCursor = (this.frameTimeCursor + 1) % 600;
     return true;
   }
 
@@ -527,6 +611,7 @@ class SoranixShaderCore {
     for (const target of [this.readTarget, this.writeTarget]) if (target) { gl.deleteTexture(target.texture); gl.deleteFramebuffer(target.framebuffer); }
     gl.deleteTexture(this.spectrumTexture);
     gl.deleteTexture(this.aiTexture);
+    gl.deleteTexture(this.aiTexturePrev);
     gl.deleteTexture(this.externalTexture);
     if (this.aiPbos) for (const pbo of this.aiPbos) gl.deleteBuffer(pbo);
     gl.deleteVertexArray(this.vao);

@@ -351,6 +351,14 @@ function startAiTextureServer() {
 }
 app.on('before-quit', () => { try { AI_TEX.server?.close(); } catch {} });
 
+ipcMain.handle('gpu-memory', () => new Promise(resolve => {
+  execFile('nvidia-smi', ['--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { timeout: 2500 }, (error, stdout) => {
+    if (error) return resolve(null);
+    const [usedMiB, totalMiB, utilizationPercent] = String(stdout).trim().split(',').map(x => Number(String(x).trim()));
+    resolve({ usedMiB, totalMiB, utilizationPercent });
+  });
+}));
+
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');

@@ -12,7 +12,9 @@
     "validate:milkdrop": "node scripts/validate-milkdrop-ingestion-e2e.js",
     "validate:milkdrop-batch": "electron scripts/validate-milkdrop-batch.js --count 100",
     "validate:ai-texture": "node scripts/validate-ai-texture-e2e.js",
-    "import:shader-art-studio": "node scripts/import-shader-art-studio.js"
+    "import:shader-art-studio": "node scripts/import-shader-art-studio.js",
+    "validate:shader-manifest": "node scripts/validate-shader-manifest.js",
+    "validate:performance": "node scripts/validate-performance-e2e.js"
   },
   "devDependencies": {
     "electron": "github:castlabs/electron-releases#v45.2.1+wvcus",

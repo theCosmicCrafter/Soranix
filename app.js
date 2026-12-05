@@ -3798,6 +3798,13 @@ function audioTelemetryFrame() {
   return AUD.ok && AUD.telemetry ? AUD.telemetry.update() : null;
 }
 window.soranixAudioTelemetry = () => AUD.telemetry ? AUD.telemetry.telemetry(true) : null;
+window.soranixVisualizerPerformance = async () => ({
+  shader: MD.shader?.performanceStats ? MD.shader.performanceStats() : null,
+  gpu: window.desktop?.gpuMemory ? await window.desktop.gpuMemory().catch(() => null) : null,
+  engine: MD.engine,
+  aiTextureSize: MD.shader?.aiTextureSize || '',
+  aiTexture: window.__soranixAiTexStats || null,
+});
 /* true while the capture actually hears something (checked a few times a second) */
 function audioLive() {
   if (!AUD.ok) return false;
