@@ -3909,7 +3909,11 @@ function visualPreset(i, blend = 2.7) {
   else mdPreset(i, blend);
 }
 function visualRandomPreset() {
-  visualPreset(Math.floor(Math.random() * (MD.engine === 'shader' ? MD.shaderNames.length : MD.names.length)));
+  const shaderMode = MD.engine === 'shader';
+  const count = shaderMode ? MD.shaderNames.length : MD.names.length;
+  if (count < 2) return visualPreset(0);
+  const current = shaderMode ? MD.shaderIdx : MD.idx;
+  visualPreset((current + 1 + Math.floor(Math.random() * (count - 1))) % count);
 }
 async function setVisualEngine(engine) {
   if (!['milkdrop', 'shader'].includes(engine)) return;
@@ -3918,6 +3922,11 @@ async function setVisualEngine(engine) {
   $('#mdcv').hidden = engine === 'shader';
   $('#shadercv').hidden = engine !== 'shader';
   updateVisualEngineButton();
+  if (engine === 'milkdrop' && MD.vis && MD.names.length) {
+    const name = MD.names[MD.idx];
+    $('#md-name').textContent = name;
+    $('#md-name').title = name;
+  }
   if (isShown('md') && await ensureVisualEngine() && !MD.raf) MD.raf = requestAnimationFrame(mdFrame);
 }
 async function loadLocalMilkdropPresets(rescan = false) {
