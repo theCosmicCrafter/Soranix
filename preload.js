@@ -57,6 +57,9 @@ contextBridge.exposeInMainWorld('desktop', {
   tray: change => ipcRenderer.invoke('tray', change || null),
   // Skins (.wsz) in the Skins folder: skins('list') / ('read', name) / ('add', name, bytes) / ('remove', name) / ('folder')
   skins: (fn, name, bytes) => ipcRenderer.invoke('skins', fn, name, bytes),
+  // Local MilkDrop presets: scan/rescan converted cache, open the raw preset folder, or rescan after file changes
+  milkdrop: fn => ipcRenderer.invoke('milkdrop', fn || 'scan'),
+  onMilkdrop: cb => ipcRenderer.on('milkdrop-event', (_e, m) => cb(m)),
   // Links: follow a short link, the link Soranix was started with, watch the clipboard for copied
   // music links (and their notification), send spotify: links to Soranix (on / off)
   resolveLink: url => ipcRenderer.invoke('resolve-link', url),

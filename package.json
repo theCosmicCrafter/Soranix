@@ -12,9 +12,13 @@
     "electron": "github:castlabs/electron-releases#v45.2.1+wvcus",
     "rcedit": "^5.0.2"
   },
+  "overrides": {
+    "cross-spawn": "7.1.1"
+  },
   "dependencies": {
     "butterchurn": "^2.6.7",
     "butterchurn-presets": "^2.4.7",
-    "hls.js": "^1.7.4"
+    "hls.js": "^1.7.4",
+    "milkdrop-preset-converter": "^0.1.2"
   }
 }

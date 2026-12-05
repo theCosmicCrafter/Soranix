@@ -113,7 +113,8 @@ Needs **Spotify Premium** (Spotify's rule for playback in third-party apps).
 - **Up Next** and **Queue** windows show what plays next and the songs you queued.
 - **Similar music after a search**: play a song from Search and a mix of related artists follows it instead of the other search results. Artists are spaced apart, karaoke and instrumental versions are left out, a few of your liked songs are mixed in, recently played songs aren't repeated, and skipping an artist early plays less of them.
 - **Artist window**: bio and links (MusicBrainz, Wikipedia), discography, follow and unfollow.
-- **Song info**, synced **lyrics** (LRCLIB) and a **MilkDrop** visualizer (Butterchurn) that reacts to your PC's sound.
+- **Song info**, synced **lyrics** (LRCLIB), a **MilkDrop** visualizer (Butterchurn) that reacts to your PC's sound, and a WebGL2 GLSL shader visualizer driven by the same FFT bands, energy, beat and slow mood telemetry.
+- Local `.milk` presets dropped in `%LOCALAPPDATA%\Soranix\presets\milkdrop\raw` are converted once, cached by SHA-256 and added to MilkDrop; presets that fail conversion are quarantined with their parser trace instead of crashing the visualizer.
 - Lyrics wrong or missing? **Search** in the lyrics window: type the song and artist, pick the right lyrics, and Soranix keeps your pick for that song. **Earlier / Later** fix the timing.
 - **Discover new music**: a grid of covers with a mix made for you. **New mix** and **More** each take 20 songs.
 
@@ -216,6 +217,10 @@ powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1   # dist\Sorani
 ```
 
 - `npm start` runs the app straight from the source folder.
+- `node scripts\validate-audio-telemetry.js` checks the FFT band, beat and telemetry wire-format logic.
+- `node_modules\electron\dist\electron.exe scripts\validate-shader-core.js` compiles and renders every registered shader in a real WebGL2 context.
+- `node scripts\validate-milkdrop-ingestion-e2e.js` checks local `.milk` scanning, conversion, caching, quarantine files and renderer IPC end to end.
+- `node scripts\normalize-shaders.js --input <dir> --output <dir> --manifest <file> --dry-run` batch-normalizes Shadertoy / Shader-Art-Studio shaders and emits structured JSON validation logs.
 - `powershell -ExecutionPolicy Bypass -File publish.ps1 -NotesFile notes.md` publishes a release in one step. It raises the version, builds the exe and MSI, writes the MSI's `.sha256` fingerprint, pushes, and creates the GitHub release that installed copies update from.
 - Set `SORANIX_DEBUG=1` to open remote debugging on port 9229.
 
@@ -236,6 +241,9 @@ npx electron-builder@26.18.0 --mac     # or --linux; files land in dist/
 | `ytm.js` | YouTube Music and SoundCloud modes: service picker, colour themes, library, search, Discover, playback (SoundCloud streams via hls.js in `vendor/`) |
 | `ytm-bridge.js`, `ytm-preload.js` | Run inside the hidden YouTube Music window: player control, YouTube Music's own API, ad removal |
 | `index.html`, `style.css` | Windows and theme |
+| `audio-telemetry.js` | `soranix.audio.v1`: FFT bands, asymmetric smoothing, spectral-flux beats and slow mood |
+| `shader-core.js` | WebGL2 shader visualizer runtime: uniform contract, compile cache, spectrum textures, feedback frames |
+| `scripts/validate-*.js` | Automated audio, shader and MilkDrop-ingestion validation harnesses |
 | `helpers/balance.cs` | The small Windows helper for left/right balance |
 | `skin.js` | Classic Winamp skins (.wsz): reads them and dresses every window |
 | `helpers/clip.cs` | The small Windows helper that notices copied music links |
