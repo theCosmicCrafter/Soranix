@@ -73,7 +73,19 @@ app.whenReady().then(async () => {
       await core.setShader('shadertoy-normalization-smoke');
       const normalizedRender = core.render(telemetry);
       results.push({ id: 'shadertoy-normalization-smoke', first: normalizedRender, second: true });
-      return { count: results.length, total: window.SORANIX_SHADER_MANIFEST.length + 1, failures: results.filter(x => !x.first || !x.second).map(x => ({ id: x.id, error: x.error || 'render returned false' })) };
+      const aiPixels = new Uint8Array(16 * 16 * 4);
+      for (let i = 0; i < aiPixels.length; i += 4) { aiPixels[i] = 220; aiPixels[i + 1] = 40; aiPixels[i + 2] = 160; aiPixels[i + 3] = 255; }
+      const aiPbo = core.updateAiTexture(aiPixels, 16, 16);
+      const externalCanvas = document.createElement('canvas');
+      externalCanvas.width = 16; externalCanvas.height = 16;
+      const ctx = externalCanvas.getContext('2d');
+      ctx.fillStyle = '#2288ff'; ctx.fillRect(0, 0, 16, 16);
+      const externalUpload = core.updateExternalTexture(externalCanvas);
+      const compositeRender = core.render(telemetry, { externalMix: 0.5, externalSource: externalCanvas, aiMix: 0.5 });
+      results.push({ id: 'ai-pbo-upload', first: aiPbo, second: true });
+      results.push({ id: 'external-texture-upload', first: externalUpload, second: true });
+      results.push({ id: 'hybrid-compositor-render', first: compositeRender, second: true });
+      return { count: results.length, total: window.SORANIX_SHADER_MANIFEST.length + 4, failures: results.filter(x => !x.first || !x.second).map(x => ({ id: x.id, error: x.error || 'render returned false' })) };
     })()`);
     if (!result.count || result.failures.length) finish(1, 'shader-core validation failed: ' + JSON.stringify({ count: result.count, failureCount: result.failures.length, failures: result.failures.slice(0, 20) }));
     finish(0, `shader-core validation passed: ${result.count} shaders compiled and rendered twice`);

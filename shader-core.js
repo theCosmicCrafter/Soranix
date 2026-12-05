@@ -35,6 +35,8 @@ const COPY_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_tex;
+uniform sampler2D u_extTex;
+uniform float u_extMix;
 uniform float u_glow;
 out vec4 fragColor;
 vec3 acesFilmic(vec3 x) {
@@ -42,7 +44,9 @@ vec3 acesFilmic(vec3 x) {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 void main() {
-  vec3 color = texture(u_tex, v_uv).rgb * max(0.0, u_glow);
+  vec3 shaderColor = texture(u_tex, v_uv).rgb;
+  vec3 externalColor = texture(u_extTex, v_uv).rgb;
+  vec3 color = mix(shaderColor, externalColor, clamp(u_extMix, 0.0, 1.0)) * max(0.0, u_glow);
   fragColor = vec4(acesFilmic(color), 1.0);
 }`;
 
@@ -223,6 +227,12 @@ class SoranixShaderCore {
     this.glow = options.glow ?? 0.82;
     this.aiMix = options.aiMix ?? 0;
     this.aiTextures = null;
+    this.aiTextureSize = null;
+    this.aiPbos = null;
+    this.aiPboIndex = 0;
+    this.externalTexture = null;
+    this.externalTextureSize = null;
+    this.externalMix = 0;
     this.copyProgram = null;
     this.setShaderQueue = Promise.resolve();
     this.locations = new WeakMap();
@@ -262,6 +272,16 @@ class SoranixShaderCore {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE,
       new Uint8Array([18, 8, 34, 255, 34, 12, 58, 255, 8, 28, 42, 255, 22, 10, 48, 255]));
+    this.aiTextureSize = '2x2';
+
+    this.externalTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.externalTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(16));
+    this.externalTextureSize = '2x2';
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
@@ -375,7 +395,7 @@ class SoranixShaderCore {
     if (this.locations.has(program)) return this.locations.get(program);
     const gl = this.gl, names = [
       'u_time', 'u_delta', 'u_resolution', 'u_speed', 'u_glow', 'u_bass', 'u_mid', 'u_treble',
-      'u_energy', 'u_beat', 'u_mood', 'u_spectrum', 'u_aiTex', 'u_aiMix', 'u_prevFrame', 'u_tex',
+      'u_energy', 'u_beat', 'u_mood', 'u_spectrum', 'u_aiTex', 'u_aiMix', 'u_prevFrame', 'u_tex', 'u_extTex', 'u_extMix',
     ];
     const out = {};
     for (const name of names) out[name] = gl.getUniformLocation(program, name);
@@ -405,6 +425,41 @@ class SoranixShaderCore {
     if (location) gl.uniform1i(location, unit);
   }
 
+  updateAiTexture(pixels, width, height) {
+    if (!pixels || !width || !height) return false;
+    const gl = this.gl, data = pixels instanceof Uint8Array ? pixels : new Uint8Array(pixels);
+    if (data.length < width * height * 4) return false;
+    const sizeKey = width + 'x' + height;
+    gl.bindTexture(gl.TEXTURE_2D, this.aiTexture);
+    if (sizeKey !== this.aiTextureSize) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      this.aiTextureSize = sizeKey;
+    }
+    if (!this.aiPbos) this.aiPbos = [gl.createBuffer(), gl.createBuffer()];
+    const pbo = this.aiPbos[this.aiPboIndex];
+    this.aiPboIndex = (this.aiPboIndex + 1) % this.aiPbos.length;
+    const bytes = width * height * 4;
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
+    gl.bufferData(gl.PIXEL_UNPACK_BUFFER, bytes, gl.STREAM_DRAW);
+    gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, data.subarray(0, bytes));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return true;
+  }
+
+  updateExternalTexture(source) {
+    if (!source?.width || !source?.height) return false;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.externalTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    this.externalTextureSize = source.width + 'x' + source.height;
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return true;
+  }
+
   render(telemetry = null, controls = {}) {
     if (!this.program || !this.active) return false;
     const gl = this.gl;
@@ -416,9 +471,12 @@ class SoranixShaderCore {
     if (controls.speed != null) this.speed = controls.speed;
     if (controls.glow != null) this.glow = controls.glow;
     if (controls.aiMix != null) this.aiMix = controls.aiMix;
+    if (controls.externalMix != null) this.externalMix = controls.externalMix;
+    if (controls.externalSource) this.updateExternalTexture(controls.externalSource);
     this.updateSpectrum(telemetry);
 
     const bands = telemetry?.bands || {};
+    if (this.externalMix < 0.999) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.writeTarget.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.useProgram(this.program);
@@ -440,6 +498,7 @@ class SoranixShaderCore {
     this.bindTexture(1, this.aiTexture, u.u_aiTex);
     this.bindTexture(2, this.readTarget.texture, u.u_prevFrame);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
@@ -447,6 +506,8 @@ class SoranixShaderCore {
     gl.useProgram(copy);
     const cu = this.uniformLocations(copy);
     this.bindTexture(0, this.writeTarget.texture, cu.u_tex);
+    this.bindTexture(1, this.externalTexture, cu.u_extTex);
+    if (cu.u_extMix) gl.uniform1f(cu.u_extMix, this.externalMix);
     if (cu.u_glow) gl.uniform1f(cu.u_glow, this.glow);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
@@ -466,6 +527,8 @@ class SoranixShaderCore {
     for (const target of [this.readTarget, this.writeTarget]) if (target) { gl.deleteTexture(target.texture); gl.deleteFramebuffer(target.framebuffer); }
     gl.deleteTexture(this.spectrumTexture);
     gl.deleteTexture(this.aiTexture);
+    gl.deleteTexture(this.externalTexture);
+    if (this.aiPbos) for (const pbo of this.aiPbos) gl.deleteBuffer(pbo);
     gl.deleteVertexArray(this.vao);
   }
 }

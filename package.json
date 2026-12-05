@@ -6,7 +6,13 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build": "node build.js"
+    "build": "node build.js",
+    "validate:telemetry": "node scripts/validate-audio-telemetry.js",
+    "validate:shader-core": "electron scripts/validate-shader-core.js",
+    "validate:milkdrop": "node scripts/validate-milkdrop-ingestion-e2e.js",
+    "validate:milkdrop-batch": "electron scripts/validate-milkdrop-batch.js --count 100",
+    "validate:ai-texture": "node scripts/validate-ai-texture-e2e.js",
+    "import:shader-art-studio": "node scripts/import-shader-art-studio.js"
   },
   "devDependencies": {
     "electron": "github:castlabs/electron-releases#v45.2.1+wvcus",
@@ -19,6 +25,7 @@
     "butterchurn": "^2.6.7",
     "butterchurn-presets": "^2.4.7",
     "hls.js": "^1.7.4",
-    "milkdrop-preset-converter": "^0.1.2"
+    "milkdrop-preset-converter": "^0.1.2",
+    "ws": "^8.23.1"
   }
 }

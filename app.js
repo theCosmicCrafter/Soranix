@@ -3840,7 +3840,7 @@ const MD = {
   vis: null, presets: null, names: [], idx: 0, auto: LS.get('mdAuto', true), autoAt: 0,
   raf: 0, size: '', maxTexture: 0, fake: null, fullscreen: null, spanPair: null, hintTimer: 0,
   engine: LS.get('mdEngine', 'milkdrop'), shader: null, shaderNames: [], shaderIdx: 0,
-  localLoaded: false, localCount: 0, quarantined: 0,
+  blendStart: 0, blendFrom: 0, blendTo: 0, localLoaded: false, localCount: 0, quarantined: 0,
 };
 function loadScript(src) {
   return new Promise((res, rej) => {
@@ -3864,6 +3864,47 @@ function fakeAudio(ctx) {
   }, 30);
   return g;
 }
+let aiTexWorker = null, aiTexBridgeReady = false;
+window.__soranixAiTexStats = { received: 0, posted: 0, decoded: 0, errors: [] };
+function ensureAiTextureBridge() {
+  if (aiTexBridgeReady || !window.desktop?.onAiTexture) return;
+  aiTexBridgeReady = true;
+  let lastFrameId = 0, inFlight = false;
+  const decodeIntoShader = async payload => {
+    if (!aiTexWorker) {
+      aiTexWorker = new Worker('ai-texture-worker.js');
+      aiTexWorker.onmessage = event => {
+        const decoded = event.data || {};
+        if (decoded.error) {
+          window.__soranixAiTexStats.errors.push(decoded.error);
+          return console.log('[ai-texture] decode failed:', decoded.error);
+        }
+        if (!MD.shader || !decoded.pixels) return;
+        window.__soranixAiTexStats.decoded++;
+        if (MD.shader.updateAiTexture(decoded.pixels, decoded.width, decoded.height)) MD.shader.aiMix = Math.max(MD.shader.aiMix, 0.55);
+      };
+    }
+    aiTexWorker.postMessage({ rawFrame: true, payload }, [payload]);
+    window.__soranixAiTexStats.posted++;
+  };
+  const poll = async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      const response = await fetch('ai-texture/latest', { cache: 'no-store' });
+      const id = Number(response.headers.get('x-soranix-frame-id') || 0);
+      if (response.status === 200 && id && id !== lastFrameId) {
+        lastFrameId = id;
+        window.__soranixAiTexStats.received++;
+        await decodeIntoShader(await response.arrayBuffer());
+      }
+    } catch (e) {
+      if (window.__soranixAiTexStats.errors.length < 8) window.__soranixAiTexStats.errors.push(e.message);
+    } finally { inFlight = false; }
+  };
+  poll();
+  setInterval(poll, 50);
+}
 function updateVisualEngineButton() {
   const b = $('#md-engine');
   if (!b) return;
@@ -3877,6 +3918,9 @@ async function ensureShaderCore() {
   await startAudioCapture();
   try {
     MD.shader = new window.SoranixShaderCore($('#shadercv'));
+    ensureAiTextureBridge();
+    $('#shadercv').hidden = false;
+    $('#mdcv').hidden = false;
     MD.shaderNames = MD.shader.manifest().map(x => x.id);
     shaderPreset(Math.floor(Math.random() * MD.shaderNames.length));
     msg.textContent = '';
@@ -3908,6 +3952,15 @@ function visualPreset(i, blend = 2.7) {
   if (MD.engine === 'shader') shaderPreset(i);
   else mdPreset(i, blend);
 }
+function visualEngineMix(now = performance.now()) {
+  const target = MD.engine === 'milkdrop' ? 1 : 0;
+  if (!MD.blendStart) return target;
+  const t = Math.min(1, (now - MD.blendStart) / 2500);
+  const eased = t * t * (3 - 2 * t);
+  const value = MD.blendFrom + (MD.blendTo - MD.blendFrom) * eased;
+  if (t >= 1) MD.blendStart = 0;
+  return value;
+}
 function visualRandomPreset() {
   const shaderMode = MD.engine === 'shader';
   const count = shaderMode ? MD.shaderNames.length : MD.names.length;
@@ -3917,10 +3970,15 @@ function visualRandomPreset() {
 }
 async function setVisualEngine(engine) {
   if (!['milkdrop', 'shader'].includes(engine)) return;
+  const now = performance.now();
+  const before = visualEngineMix(now);
   MD.engine = engine;
   LS.set('mdEngine', engine);
-  $('#mdcv').hidden = engine === 'shader';
-  $('#shadercv').hidden = engine !== 'shader';
+  MD.blendFrom = before;
+  MD.blendTo = engine === 'milkdrop' ? 1 : 0;
+  MD.blendStart = now;
+  $('#mdcv').hidden = false;
+  $('#shadercv').hidden = false;
   updateVisualEngineButton();
   if (engine === 'milkdrop' && MD.vis && MD.names.length) {
     const name = MD.names[MD.idx];
@@ -3967,12 +4025,13 @@ async function ensureMilkdrop() {
   MD.presets = Object.assign({}, pk(window.butterchurnPresets), pk(window.butterchurnPresetsExtra));
   MD.names = Object.keys(MD.presets).sort((a, b) => a.localeCompare(b));
   if (!MD.localLoaded) setTimeout(() => loadLocalMilkdropPresets(), 0);
+  await ensureShaderCore();
   await startAudioCapture();
   const ctx = AUD.ctx || new AudioContext();
   const cv = $('#mdcv');
   try {
     // Match Butterchurn's context attributes because the first getContext call sets them.
-    const gl = cv.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false });
+    const gl = cv.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
     if (!gl) throw new Error('WebGL 2 is unavailable');
     MD.maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     const { width, height, meshWidth, meshHeight, key } = mdRenderSize(Math.max(64, cv.clientWidth), Math.max(48, cv.clientHeight));
@@ -4013,22 +4072,26 @@ function mdFrame(now) {
   if (document.visibilityState === 'hidden' || now - mdLast < 1000 / 60 - 2) { MD.raf = requestAnimationFrame(mdFrame); return; }
   mdLast = now;
   if (MD.auto && performance.now() - MD.autoAt > 20000) visualRandomPreset();
-  if (shaderMode) {
-    try { MD.shader.render(audioTelemetryFrame()); } catch (e) { console.log('[shader-core] render failed', e.message); }
-    MD.raf = requestAnimationFrame(mdFrame);
-    return;
-  }
-  const cv = $('#mdcv'), w = cv.clientWidth, h = cv.clientHeight;
-  if (w > 0 && h > 0) {
-    const { width, height, meshWidth, meshHeight, key } = mdRenderSize(w, h);
-    if (key !== MD.size) {
-      if (cv.width !== width) cv.width = width;
-      if (cv.height !== height) cv.height = height;
-      MD.vis.setRendererSize(width, height, { meshWidth, meshHeight });
-      MD.size = key;
+  const mix = visualEngineMix(now);
+  const cv = $('#mdcv');
+  if (MD.vis && mix > 0.001) {
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (w > 0 && h > 0) {
+      const { width, height, meshWidth, meshHeight, key } = mdRenderSize(w, h);
+      if (key !== MD.size) {
+        if (cv.width !== width) cv.width = width;
+        if (cv.height !== height) cv.height = height;
+        MD.vis.setRendererSize(width, height, { meshWidth, meshHeight });
+        MD.size = key;
+      }
     }
+    try { MD.vis.render(); } catch {}
   }
-  try { MD.vis.render(); } catch {}
+  if (MD.shader) {
+    try {
+      MD.shader.render(audioTelemetryFrame(), { externalMix: mix, externalSource: mix > 0.001 ? cv : null });
+    } catch (e) { console.log('[shader-core] render failed', e.message); }
+  }
   MD.raf = requestAnimationFrame(mdFrame);
 }
 async function toggleMilkdrop(on = !isShown('md')) {
