@@ -35,7 +35,8 @@ app.whenReady().then(async () => {
     };
     walk(input);
     localPresets = {};
-    for (const file of files.sort().slice(0, count)) {
+    for (const file of files.sort()) {
+      if (Object.keys(localPresets).length >= count) break;
       const name = path.relative(input, file).replace(/\.milk$/i, '') + ' [local]';
       try {
         const preset = await milkdropConverter.convertPreset(fs.readFileSync(file, 'utf8'));
