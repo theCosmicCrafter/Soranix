@@ -579,6 +579,7 @@ class SoranixShaderCore {
     gl.viewport(0, 0, width, height);
     const copy = this.ensureCopyProgram();
     gl.useProgram(copy);
+    gl.bindVertexArray(this.vao);
     const cu = this.uniformLocations(copy);
     this.bindTexture(0, this.writeTarget.texture, cu.u_tex);
     this.bindTexture(1, this.externalTexture, cu.u_extTex);

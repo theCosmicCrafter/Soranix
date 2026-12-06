@@ -82,10 +82,15 @@ app.whenReady().then(async () => {
       ctx.fillStyle = '#2288ff'; ctx.fillRect(0, 0, 16, 16);
       const externalUpload = core.updateExternalTexture(externalCanvas);
       const compositeRender = core.render(telemetry, { externalMix: 0.5, externalSource: externalCanvas, aiMix: 0.5 });
+      const pureExternalRender = core.render(telemetry, { externalMix: 1, externalSource: externalCanvas });
+      const px = new Uint8Array(4);
+      core.gl.readPixels(Math.floor(core.canvas.width / 2), Math.floor(core.canvas.height / 2), 1, 1, core.gl.RGBA, core.gl.UNSIGNED_BYTE, px);
+      const pureExternalVisible = px[0] + px[1] + px[2] > 24;
       results.push({ id: 'ai-pbo-upload', first: aiPbo, second: true });
       results.push({ id: 'external-texture-upload', first: externalUpload, second: true });
       results.push({ id: 'hybrid-compositor-render', first: compositeRender, second: true });
-      return { count: results.length, total: window.SORANIX_SHADER_MANIFEST.length + 4, failures: results.filter(x => !x.first || !x.second).map(x => ({ id: x.id, error: x.error || 'render returned false' })) };
+      results.push({ id: 'pure-external-compositor-render', first: pureExternalRender, second: pureExternalVisible, error: pureExternalVisible ? undefined : 'center pixel is black: ' + Array.from(px).join(',') });
+      return { count: results.length, total: window.SORANIX_SHADER_MANIFEST.length + 5, failures: results.filter(x => !x.first || !x.second).map(x => ({ id: x.id, error: x.error || 'render returned false' })) };
     })()`);
     if (!result.count || result.failures.length) finish(1, 'shader-core validation failed: ' + JSON.stringify({ count: result.count, failureCount: result.failures.length, failures: result.failures.slice(0, 20) }));
     finish(0, `shader-core validation passed: ${result.count} shaders compiled and rendered twice`);
