@@ -3847,7 +3847,7 @@ const MD = {
   vis: null, presets: null, names: [], idx: 0, auto: LS.get('mdAuto', true), autoAt: 0,
   raf: 0, size: '', maxTexture: 0, fake: null, fullscreen: null, spanPair: null, hintTimer: 0,
   engine: LS.get('mdEngine', 'milkdrop'), shader: null, shaderNames: [], shaderIdx: 0,
-  blendStart: 0, blendFrom: 0, blendTo: 0, localLoaded: false, localCount: 0, quarantined: 0,
+  blendStart: 0, blendFrom: 0, blendTo: 0, localLoaded: false, localCount: 0, quarantined: 0, canvas: null,
 };
 function loadScript(src) {
   return new Promise((res, rej) => {
@@ -3927,7 +3927,7 @@ async function ensureShaderCore() {
     MD.shader = new window.SoranixShaderCore($('#shadercv'));
     ensureAiTextureBridge();
     $('#shadercv').hidden = false;
-    $('#mdcv').hidden = false;
+    $('#mdcv').hidden = true;
     MD.shaderNames = MD.shader.manifest().map(x => x.id);
     shaderPreset(Math.floor(Math.random() * MD.shaderNames.length));
     msg.textContent = '';
@@ -3984,7 +3984,7 @@ async function setVisualEngine(engine) {
   MD.blendFrom = before;
   MD.blendTo = engine === 'milkdrop' ? 1 : 0;
   MD.blendStart = now;
-  $('#mdcv').hidden = false;
+  $('#mdcv').hidden = true;
   $('#shadercv').hidden = false;
   updateVisualEngineButton();
   if (engine === 'milkdrop' && MD.vis && MD.names.length) {
@@ -4035,13 +4035,16 @@ async function ensureMilkdrop() {
   await ensureShaderCore();
   await startAudioCapture();
   const ctx = AUD.ctx || new AudioContext();
-  const cv = $('#mdcv');
+  const cv = MD.canvas || (MD.canvas = document.createElement('canvas'));
   try {
     // Match Butterchurn's context attributes because the first getContext call sets them.
+    // This canvas is intentionally detached: MilkDrop renders offscreen and the shader
+    // compositor is the only engine output presented to the user.
     const gl = cv.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
     if (!gl) throw new Error('WebGL 2 is unavailable');
     MD.maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    const { width, height, meshWidth, meshHeight, key } = mdRenderSize(Math.max(64, cv.clientWidth), Math.max(48, cv.clientHeight));
+    const stage = $('#md-stage');
+    const { width, height, meshWidth, meshHeight, key } = mdRenderSize(Math.max(64, stage?.clientWidth || 640), Math.max(48, stage?.clientHeight || 360));
     cv.width = width; cv.height = height;
     MD.vis = bc.createVisualizer(ctx, cv, { width, height, meshWidth, meshHeight, pixelRatio: 1, textureRatio: 1 });
     MD.size = key;
@@ -4080,9 +4083,10 @@ function mdFrame(now) {
   mdLast = now;
   if (MD.auto && performance.now() - MD.autoAt > 20000) visualRandomPreset();
   const mix = visualEngineMix(now);
-  const cv = $('#mdcv');
-  if (MD.vis && mix > 0.001) {
-    const w = cv.clientWidth, h = cv.clientHeight;
+  const cv = MD.canvas;
+  const stage = $('#md-stage');
+  if (MD.vis && cv && mix > 0.001) {
+    const w = stage?.clientWidth || 0, h = stage?.clientHeight || 0;
     if (w > 0 && h > 0) {
       const { width, height, meshWidth, meshHeight, key } = mdRenderSize(w, h);
       if (key !== MD.size) {
