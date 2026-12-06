@@ -64,6 +64,9 @@ async function main() {
   const target = await cdpTarget();
   const cdp = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { cdp.addEventListener('open', resolve, { once: true }); cdp.addEventListener('error', reject, { once: true }); });
+  // Soranix may reload once at startup after restoring the selected music service.
+  // Let that navigation finish before driving visualizer state.
+  await sleep(5000);
   const ready = await evaluate(cdp, `(async () => {
     await toggleMilkdrop(true);
     await setVisualEngine('shader');
