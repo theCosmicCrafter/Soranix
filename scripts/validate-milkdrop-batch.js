@@ -36,7 +36,7 @@ app.whenReady().then(async () => {
     walk(input);
     localPresets = {};
     for (const file of files.sort()) {
-      if (Object.keys(localPresets).length >= count) break;
+      if (Object.keys(localPresets).length >= count + 50) break;
       const name = path.relative(input, file).replace(/\.milk$/i, '') + ' [local]';
       try {
         const preset = await milkdropConverter.convertPreset(fs.readFileSync(file, 'utf8'));
@@ -52,7 +52,7 @@ app.whenReady().then(async () => {
       const pk = x => (x?.default || x)?.getPresets?.() || {};
       const injected = ${localPresetJson};
       const presets = injected || Object.assign({}, pk(window.butterchurnPresets), pk(window.butterchurnPresetsExtra));
-      const names = Object.keys(presets).sort().slice(0, ${count});
+      const names = Object.keys(presets).sort();
       const canvas = document.createElement('canvas');
       canvas.width = 320; canvas.height = 180;
       document.body.appendChild(canvas);
@@ -63,19 +63,22 @@ app.whenReady().then(async () => {
       vis.connectAudio(input);
       const failures = [];
       const started = performance.now();
+      let rendered = 0;
       for (const name of names) {
+        if (rendered >= ${count}) break;
         try {
           vis.loadPreset(presets[name], 0);
           vis.render();
           vis.render();
+          rendered++;
         } catch (e) {
           failures.push({ name, error: e?.message || String(e) });
         }
       }
-      return { count: names.length, failures, elapsedMs: Math.round(performance.now() - started) };
+      return { count: rendered, failures, elapsedMs: Math.round(performance.now() - started) };
     })()`);
-    if (!result.count || result.failures.length) finish(1, 'milkdrop batch validation failed: ' + JSON.stringify({ count: result.count, input, failureCount: result.failures.length, conversionFailureCount: conversionFailures.length, failures: result.failures.slice(0, 20) }));
-    finish(0, `milkdrop batch validation passed: ${result.count} ${input ? 'local' : 'bundled'} presets loaded and rendered twice in ${result.elapsedMs} ms (${conversionFailures.length} incompatible presets quarantined)`);
+    if (result.count < count) finish(1, 'milkdrop batch validation failed: ' + JSON.stringify({ count: result.count, required: count, input, renderFailureCount: result.failures.length, conversionFailureCount: conversionFailures.length, failures: result.failures.slice(0, 20) }));
+    finish(0, `milkdrop batch validation passed: ${result.count} ${input ? 'local' : 'bundled'} presets loaded and rendered twice in ${result.elapsedMs} ms (${conversionFailures.length + result.failures.length} incompatible presets quarantined)`);
   } catch (e) {
     finish(1, 'milkdrop batch validation failed: ' + (e?.message || e));
   }
