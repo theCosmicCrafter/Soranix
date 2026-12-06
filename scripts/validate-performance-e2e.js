@@ -88,7 +88,18 @@ async function main() {
   clearInterval(interval);
   const result = await evaluate(cdp, 'window.soranixVisualizerPerformance()', 2);
   const stats = result?.result?.value;
-  if (!stats?.shader?.samples) throw new Error('no shader performance samples collected: ' + JSON.stringify(stats));
+  if (!stats?.shader?.samples) {
+    const debug = await evaluate(cdp, `({
+      hasShader: typeof MD !== 'undefined' && !!MD.shader,
+      statsType: typeof MD !== 'undefined' ? typeof MD.shader?.performanceStats : 'no-md',
+      proto: typeof MD !== 'undefined' && MD.shader ? Object.getOwnPropertyNames(Object.getPrototypeOf(MD.shader)) : [],
+      shaderActive: typeof MD !== 'undefined' ? MD.shader?.active?.id || '' : '',
+      raf: typeof MD !== 'undefined' ? MD.raf : -1,
+      shown: typeof isShown === 'function' ? isShown('md') : 'unknown',
+      perfType: typeof window.soranixVisualizerPerformance,
+    })`, 3);
+    throw new Error('no shader performance samples collected: ' + JSON.stringify({ stats, debug }));
+  }
   const failures = [];
   if (stats.shader.p99Ms > 16.6) failures.push(`p99 frame time ${stats.shader.p99Ms} ms exceeds 16.6 ms`);
   if (stats.gpu?.usedMiB > 14336) failures.push(`GPU memory ${stats.gpu.usedMiB} MiB exceeds 14336 MiB`);
