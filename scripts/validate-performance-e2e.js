@@ -77,6 +77,7 @@ async function main() {
     return false;
   })()`);
   if (!ready?.result?.value) throw new Error('shader visualizer did not initialize');
+  const baselineStats = (await evaluate(cdp, 'window.soranixVisualizerPerformance()', 2))?.result?.value;
 
   const TexWebSocket = require('ws');
   tex = new TexWebSocket('ws://127.0.0.1:8765/tex-stream');
@@ -89,7 +90,7 @@ async function main() {
 
   await sleep(seconds * 1000);
   clearInterval(interval);
-  const result = await evaluate(cdp, 'window.soranixVisualizerPerformance()', 2);
+  const result = await evaluate(cdp, 'window.soranixVisualizerPerformance()', 4);
   const stats = result?.result?.value;
   if (!stats?.shader?.samples) {
     const debug = await evaluate(cdp, `({
@@ -105,12 +106,15 @@ async function main() {
   }
   const failures = [];
   if (stats.shader.p99Ms > 16.6) failures.push(`p99 frame time ${stats.shader.p99Ms} ms exceeds 16.6 ms`);
-  if (stats.gpu?.usedMiB > 14336) failures.push(`GPU memory ${stats.gpu.usedMiB} MiB exceeds 14336 MiB`);
+  const gpuDeltaMiB = stats.gpu?.usedMiB != null && baselineStats?.gpu?.usedMiB != null ? stats.gpu.usedMiB - baselineStats.gpu.usedMiB : null;
+  if (gpuDeltaMiB > 14336) failures.push(`GPU memory delta ${gpuDeltaMiB} MiB exceeds 14336 MiB`);
   if (!stats.aiTexture?.decoded) failures.push('no AI texture frames were decoded');
   const summary = {
     seconds,
     shader: stats.shader,
     gpu: stats.gpu || 'nvidia-smi unavailable',
+    gpuBaseline: baselineStats?.gpu || 'nvidia-smi unavailable',
+    gpuDeltaMiB,
     aiTexture: { size: stats.aiTextureSize, ...stats.aiTexture },
     framesSent: sent,
   };

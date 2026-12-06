@@ -498,13 +498,21 @@ class SoranixShaderCore {
     const bytes = width * height * 4;
     if (this.aiPixels && hadSameSize) {
       gl.bindTexture(gl.TEXTURE_2D, this.aiTexturePrev);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.aiPixels);
+      if (this.aiTexturePrevSize !== sizeKey) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        this.aiTexturePrevSize = sizeKey;
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, this.aiPixels);
       gl.bindTexture(gl.TEXTURE_2D, this.aiTexture);
     }
     this.aiPixels = data.slice(0, bytes);
     this.aiMorphStartedAt = performance.now();
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, pbo);
-    gl.bufferData(gl.PIXEL_UNPACK_BUFFER, data.subarray(0, bytes), gl.STREAM_DRAW);
+    if (pbo.size !== bytes) {
+      gl.bufferData(gl.PIXEL_UNPACK_BUFFER, bytes, gl.STREAM_DRAW);
+      pbo.size = bytes;
+    }
+    gl.bufferSubData(gl.PIXEL_UNPACK_BUFFER, 0, data.subarray(0, bytes));
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, null);
