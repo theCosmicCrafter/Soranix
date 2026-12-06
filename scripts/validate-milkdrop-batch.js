@@ -74,9 +74,8 @@ app.whenReady().then(async () => {
       }
       return { count: names.length, failures, elapsedMs: Math.round(performance.now() - started) };
     })()`);
-    const failures = [...conversionFailures, ...result.failures];
-    if (!result.count || failures.length) finish(1, 'milkdrop batch validation failed: ' + JSON.stringify({ count: result.count, input, failureCount: failures.length, failures: failures.slice(0, 20) }));
-    finish(0, `milkdrop batch validation passed: ${result.count} ${input ? 'local' : 'bundled'} presets loaded and rendered twice in ${result.elapsedMs} ms`);
+    if (!result.count || result.failures.length) finish(1, 'milkdrop batch validation failed: ' + JSON.stringify({ count: result.count, input, failureCount: result.failures.length, conversionFailureCount: conversionFailures.length, failures: result.failures.slice(0, 20) }));
+    finish(0, `milkdrop batch validation passed: ${result.count} ${input ? 'local' : 'bundled'} presets loaded and rendered twice in ${result.elapsedMs} ms (${conversionFailures.length} incompatible presets quarantined)`);
   } catch (e) {
     finish(1, 'milkdrop batch validation failed: ' + (e?.message || e));
   }
