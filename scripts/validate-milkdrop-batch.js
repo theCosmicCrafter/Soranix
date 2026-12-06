@@ -2,6 +2,8 @@
 // Run: node_modules\electron\dist\electron.exe scripts\validate-milkdrop-batch.js [--count 100]
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
+const fs = require('fs');
+const milkdropConverter = require('milkdrop-preset-converter');
 
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 let done = false;
@@ -18,11 +20,37 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(__dirname, 'validate-milkdrop-batch.html'));
   const countIndex = process.argv.indexOf('--count');
   const count = countIndex >= 0 ? Number(process.argv[countIndex + 1]) : 100;
+  const inputIndex = process.argv.indexOf('--input');
+  const input = inputIndex >= 0 ? path.resolve(process.argv[inputIndex + 1]) : null;
+  const conversionFailures = [];
+  let localPresets = null;
+  if (input) {
+    const files = [];
+    const walk = dir => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(file);
+        else if (/\.milk$/i.test(entry.name)) files.push(file);
+      }
+    };
+    walk(input);
+    localPresets = {};
+    for (const file of files.sort().slice(0, count)) {
+      const name = path.relative(input, file).replace(/\.milk$/i, '') + ' [local]';
+      try {
+        const preset = await milkdropConverter.convertPreset(fs.readFileSync(file, 'utf8'));
+        if (!preset?.baseVals) throw new Error('converter returned no Butterchurn preset');
+        localPresets[name] = preset;
+      } catch (e) { conversionFailures.push({ name, error: e?.message || String(e) }); }
+    }
+  }
+  const localPresetJson = localPresets ? JSON.stringify(localPresets) : 'null';
   try {
     const result = await win.webContents.executeJavaScript(`(async () => {
       const bc = window.butterchurn?.default || window.butterchurn;
       const pk = x => (x?.default || x)?.getPresets?.() || {};
-      const presets = Object.assign({}, pk(window.butterchurnPresets), pk(window.butterchurnPresetsExtra));
+      const injected = ${localPresetJson};
+      const presets = injected || Object.assign({}, pk(window.butterchurnPresets), pk(window.butterchurnPresetsExtra));
       const names = Object.keys(presets).sort().slice(0, ${count});
       const canvas = document.createElement('canvas');
       canvas.width = 320; canvas.height = 180;
@@ -45,8 +73,9 @@ app.whenReady().then(async () => {
       }
       return { count: names.length, failures, elapsedMs: Math.round(performance.now() - started) };
     })()`);
-    if (!result.count || result.failures.length) finish(1, 'milkdrop batch validation failed: ' + JSON.stringify({ count: result.count, failureCount: result.failures.length, failures: result.failures.slice(0, 20) }));
-    finish(0, `milkdrop batch validation passed: ${result.count} presets loaded and rendered twice in ${result.elapsedMs} ms`);
+    const failures = [...conversionFailures, ...result.failures];
+    if (!result.count || failures.length) finish(1, 'milkdrop batch validation failed: ' + JSON.stringify({ count: result.count, input, failureCount: failures.length, failures: failures.slice(0, 20) }));
+    finish(0, `milkdrop batch validation passed: ${result.count} ${input ? 'local' : 'bundled'} presets loaded and rendered twice in ${result.elapsedMs} ms`);
   } catch (e) {
     finish(1, 'milkdrop batch validation failed: ' + (e?.message || e));
   }
