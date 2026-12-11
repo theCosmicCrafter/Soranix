@@ -116,6 +116,8 @@ Needs **Spotify Premium** (Spotify's rule for playback in third-party apps).
 - **Song info**, synced **lyrics** (LRCLIB), a **MilkDrop** visualizer (Butterchurn) that reacts to your PC's sound, and a WebGL2 GLSL shader visualizer driven by the same FFT bands, energy, beat and slow mood telemetry.
 - The shader visualizer includes the normalized 160-shader Shader-Art-Studio corpus in `shaders/`; switching between MilkDrop and GLSL runs through one compositor with a 2.5-second dissolve instead of a hard canvas swap.
 - Local `.milk` presets dropped in `%LOCALAPPDATA%\Soranix\presets\milkdrop\raw` are converted once, cached by SHA-256 and added to MilkDrop; presets that fail conversion are quarantined with their parser trace instead of crashing the visualizer.
+- On Windows, the optional Rust `soranix-audio-daemon` captures system output through WASAPI shared-mode loopback and supplies fresh `soranix.audio.v1` telemetry to the shader compositor; Chromium loopback remains the fallback when the daemon or an audio endpoint is unavailable.
+- Quarantined advanced presets have a native validation/escalation scaffold: `soranix-milkdrop-native` renders `.milk`, `.milk2` and `.prjm` files headlessly through the pure-Rust `lactea` MilkDrop/projectM-compatible `wgpu` engine and produces machine-readable evidence. Live shared-GPU import into Electron remains a separate integration stage.
 - A local ComfyUI / StreamDiffusion worker can stream SRNX-framed RGBA8, RGB8 or WebP textures to `ws://127.0.0.1:8765/tex-stream`; Soranix decodes them off-thread and uploads them through double-buffered WebGL2 pixel buffer objects for shaders that sample `u_aiTex`.
 - Lyrics wrong or missing? **Search** in the lyrics window: type the song and artist, pick the right lyrics, and Soranix keeps your pick for that song. **Earlier / Later** fix the timing.
 - **Discover new music**: a grid of covers with a mix made for you. **New mix** and **More** each take 20 songs.
@@ -220,6 +222,8 @@ powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1   # dist\Sorani
 
 - `npm start` runs the app straight from the source folder.
 - `node scripts\validate-audio-telemetry.js` checks the FFT band, beat and telemetry wire-format logic.
+- `node scripts\validate-audio-daemon.js --json` builds if needed and runs the Rust WASAPI daemon's synthetic 60 Hz / 1 kHz / 10 kHz DSP self-test without requiring an audio device.
+- `node scripts\validate-milkdrop-native.js --json` headlessly renders the deterministic native MilkDrop smoke preset through `wgpu` and checks nonblank, diverse frame output.
 - `node_modules\electron\dist\electron.exe scripts\validate-shader-core.js` compiles and renders registered shaders in a real WebGL2 context. Use `--start` and `--end` for batches; the committed corpus was validated in batches covering all 163 registered entries, plus the compositor/PBO smoke checks in every batch.
 - `node scripts\validate-milkdrop-ingestion-e2e.js` checks local `.milk` scanning, conversion, caching, quarantine files and renderer IPC end to end.
 - `node_modules\electron\dist\electron.exe scripts\validate-milkdrop-batch.js --count 100` loads and render-smoke-tests 100 Butterchurn presets.
@@ -247,6 +251,8 @@ npx electron-builder@26.18.0 --mac     # or --linux; files land in dist/
 | `ytm-bridge.js`, `ytm-preload.js` | Run inside the hidden YouTube Music window: player control, YouTube Music's own API, ad removal |
 | `index.html`, `style.css` | Windows and theme |
 | `audio-telemetry.js` | `soranix.audio.v1`: FFT bands, asymmetric smoothing, spectral-flux beats and slow mood |
+| `audio-daemon/` | Native Rust WASAPI loopback telemetry daemon using `rustfft` and newline-delimited JSON stdout |
+| `milkdrop-native/` | Headless Rust/`wgpu` native MilkDrop escalation validation renderer for quarantined presets |
 | `shader-core.js` | WebGL2 shader visualizer runtime: uniform contract, compile cache, spectrum textures, feedback frames, hybrid compositor and PBO AI-texture uploads |
 | `ai-texture-worker.js` | Off-thread SRNX parser and WebP/RGBA decoder for generated texture frames |
 | `shaders/` | Generated Shader-Art-Studio corpus: normalized `.frag` files, manifest and browser shader pack |

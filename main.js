@@ -292,10 +292,28 @@ function milkWatch() {
     });
   } catch (e) { console.log('[milkdrop] watcher unavailable:', e.message); }
 }
+function milkdropNativePath() {
+  const exe = 'soranix-milkdrop-native.exe';
+  return [
+    path.join(ROOT, 'milkdrop-native', exe),
+    path.join(ROOT, 'milkdrop-native', 'target', 'release', exe),
+    path.join(ROOT, 'milkdrop-native', 'target', 'debug', exe),
+  ].find(fs.existsSync) || '';
+}
 ipcMain.handle('milkdrop', async (_e, fn) => {
   if (fn === 'open-folder') { milkEnsureDirs(); return shell.openPath(MILK.raw); }
   milkWatch();
-  return milkScan(fn === 'rescan');
+  const result = await milkScan(fn === 'rescan');
+  const nativeExe = milkdropNativePath();
+  return {
+    ...result,
+    nativeEscalation: {
+      available: !!nativeExe,
+      executable: nativeExe,
+      quarantineFile: MILK.quarantineFile,
+      mode: 'headless-validation-scaffold',
+    },
+  };
 });
 
 /* Local AI texture bridge. A ComfyUI / StreamDiffusion worker connects to
@@ -350,6 +368,91 @@ function startAiTextureServer() {
   } catch (e) { console.log('[ai-texture] server unavailable:', e.message); }
 }
 app.on('before-quit', () => { try { AI_TEX.server?.close(); } catch {} });
+
+/* Native Rust WASAPI loopback telemetry daemon. It emits newline-delimited
+   soranix.audio.v1 JSON on stdout; the renderer uses fresh frames in preference
+   to Chromium's display-media loopback telemetry. */
+const NATIVE_AUDIO = { proc: null, restarting: false, stopping: false, lastFrame: null, lastFrameAt: 0, restarts: 0, error: '', path: '' };
+function nativeAudioDaemonPath() {
+  const exe = 'soranix-audio-daemon.exe';
+  const candidates = [
+    path.join(ROOT, 'audio-daemon', exe),
+    path.join(ROOT, 'audio-daemon', 'target', 'release', exe),
+    path.join(ROOT, 'audio-daemon', 'target', 'debug', exe),
+  ];
+  return candidates.find(fs.existsSync) || '';
+}
+function startNativeAudioDaemon() {
+  if (!IS_WIN || NATIVE_AUDIO.proc || NATIVE_AUDIO.stopping || NATIVE_AUDIO.restarting) return false;
+  const exe = nativeAudioDaemonPath();
+  if (!exe) {
+    if (!NATIVE_AUDIO.error) console.log('[native-audio] Rust daemon executable not found; using Chromium loopback telemetry');
+    NATIVE_AUDIO.error = 'executable not found';
+    return false;
+  }
+  NATIVE_AUDIO.path = exe;
+  try {
+    const proc = spawn(exe, ['--rate', '60', '--fft-size', '2048'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    NATIVE_AUDIO.proc = proc;
+    NATIVE_AUDIO.error = '';
+    let stdoutBuf = '', stderrBuf = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', chunk => {
+      stdoutBuf += chunk;
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let msg = null;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.schema_version === 'soranix.audio.v1') {
+          NATIVE_AUDIO.lastFrame = msg;
+          NATIVE_AUDIO.lastFrameAt = Date.now();
+          if (win && !win.isDestroyed()) win.webContents.send('native-audio-frame', msg);
+        } else if (msg.event && msg.event !== 'capture_started') {
+          console.log('[native-audio]', msg.event, msg.error || msg.level || '');
+        }
+      }
+    });
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', chunk => {
+      stderrBuf += chunk;
+      const lines = stderrBuf.split(/\r?\n/);
+      stderrBuf = lines.pop();
+      for (const line of lines.slice(-8)) if (line.trim()) console.log('[native-audio] stderr:', line.trim().slice(0, 500));
+    });
+    proc.on('error', e => { NATIVE_AUDIO.error = e.message; });
+    proc.on('exit', (code, signal) => {
+      if (NATIVE_AUDIO.proc === proc) NATIVE_AUDIO.proc = null;
+      if (NATIVE_AUDIO.stopping) return;
+      NATIVE_AUDIO.restarts++;
+      if (NATIVE_AUDIO.restarts <= 4) {
+        NATIVE_AUDIO.restarting = true;
+        setTimeout(() => { NATIVE_AUDIO.restarting = false; startNativeAudioDaemon(); }, 1000 * NATIVE_AUDIO.restarts);
+      } else if (!NATIVE_AUDIO.error) {
+        NATIVE_AUDIO.error = `exited (${code || signal || 'unknown'})`;
+        console.log('[native-audio] daemon stopped; using Chromium loopback telemetry');
+      }
+    });
+    console.log('[native-audio] started', exe);
+    return true;
+  } catch (e) {
+    NATIVE_AUDIO.error = e.message;
+    console.log('[native-audio] could not start:', e.message);
+    return false;
+  }
+}
+function stopNativeAudioDaemon() {
+  NATIVE_AUDIO.stopping = true;
+  try { NATIVE_AUDIO.proc?.kill(); } catch {}
+  NATIVE_AUDIO.proc = null;
+}
+app.on('before-quit', stopNativeAudioDaemon);
+ipcMain.handle('native-audio-status', () => ({
+  available: !!nativeAudioDaemonPath(), running: !!NATIVE_AUDIO.proc, path: NATIVE_AUDIO.path,
+  fresh: Date.now() - NATIVE_AUDIO.lastFrameAt < 750, lastFrameAt: NATIVE_AUDIO.lastFrameAt,
+  restarts: NATIVE_AUDIO.restarts, error: NATIVE_AUDIO.error,
+}));
 
 ipcMain.handle('gpu-memory', () => new Promise(resolve => {
   execFile('nvidia-smi', ['--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { timeout: 2500 }, (error, stdout) => {
@@ -571,6 +674,7 @@ app.whenReady().then(async () => {
     },
   });
   startAiTextureServer();
+  startNativeAudioDaemon();
   // Windows / macOS: clicks pass through until the mouse is over a Soranix window (the page
   // reports it). Linux can't forward mouse moves to an ignoring window, so there the layer's
   // X11 shape alone decides what it covers (see setShape below); start with almost nothing.

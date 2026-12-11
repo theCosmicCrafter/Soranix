@@ -11,3 +11,7 @@ tools/
 *.log
 .env
 .claude/
+
+# Rust build output
+audio-daemon/target/
+milkdrop-native/target/

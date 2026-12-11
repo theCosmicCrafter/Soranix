@@ -41,6 +41,34 @@ for (const name of RUNTIME_PACKAGES) {
   const src = path.join(ROOT, 'node_modules', name);
   if (fs.existsSync(src)) fs.cpSync(src, path.join(appDir, 'node_modules', name), { recursive: true });
 }
+
+step('Building the native audio daemon');
+const daemonTarget = path.join(ROOT, 'audio-daemon', 'target', 'release', 'soranix-audio-daemon.exe');
+try {
+  execFileSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'audio-daemon', 'Cargo.toml')], { stdio: 'inherit' });
+} catch (e) {
+  console.log('Warning: Rust audio daemon build unavailable; packaged visualizers will use Chromium loopback fallback. ' + e.message);
+}
+if (fs.existsSync(daemonTarget)) {
+  fs.mkdirSync(path.join(appDir, 'audio-daemon'), { recursive: true });
+  fs.copyFileSync(daemonTarget, path.join(appDir, 'audio-daemon', 'soranix-audio-daemon.exe'));
+} else {
+  console.log('Warning: soranix-audio-daemon.exe not found; native telemetry is not included.');
+}
+
+step('Building the native MilkDrop escalation renderer');
+const milkdropNativeTarget = path.join(ROOT, 'milkdrop-native', 'target', 'release', 'soranix-milkdrop-native.exe');
+try {
+  execFileSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'milkdrop-native', 'Cargo.toml')], { stdio: 'inherit' });
+} catch (e) {
+  console.log('Warning: native MilkDrop renderer build unavailable; quarantined presets remain WebGL-only. ' + e.message);
+}
+if (fs.existsSync(milkdropNativeTarget)) {
+  fs.mkdirSync(path.join(appDir, 'milkdrop-native'), { recursive: true });
+  fs.copyFileSync(milkdropNativeTarget, path.join(appDir, 'milkdrop-native', 'soranix-milkdrop-native.exe'));
+} else {
+  console.log('Warning: soranix-milkdrop-native.exe not found; native preset escalation is not included.');
+}
 // same "name" as the dev copy, so your login and settings carry over
 fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({
   name: 'soranix', productName: 'Soranix', version: pkg.version, main: 'main.js', description: pkg.description,
