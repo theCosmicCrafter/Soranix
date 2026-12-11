@@ -14,7 +14,12 @@
     "validate:ai-texture": "node scripts/validate-ai-texture-e2e.js",
     "import:shader-art-studio": "node scripts/import-shader-art-studio.js",
     "validate:shader-manifest": "node scripts/validate-shader-manifest.js",
-    "validate:performance": "node scripts/validate-performance-e2e.js"
+    "validate:performance": "node scripts/validate-performance-e2e.js",
+    "build:audio-daemon": "cargo build --release --manifest-path audio-daemon/Cargo.toml",
+    "validate:audio-daemon": "node scripts/validate-audio-daemon.js --json",
+    "validate:audio-daemon-live": "node scripts/validate-audio-daemon-live.js --json",
+    "build:milkdrop-native": "cargo build --release --manifest-path milkdrop-native/Cargo.toml",
+    "validate:milkdrop-native": "node scripts/validate-milkdrop-native.js --json"
   },
   "devDependencies": {
     "electron": "github:castlabs/electron-releases#v45.2.1+wvcus",

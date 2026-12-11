@@ -2,6 +2,8 @@ runs-on: windows
 shell: powershell
 maintenance: |
   npm install
+  cargo build --release --manifest-path audio-daemon\Cargo.toml
+  cargo build --release --manifest-path milkdrop-native\Cargo.toml
 knowledge:
   - name: test
     contents: |
@@ -9,6 +11,8 @@ knowledge:
       node scripts\validate-milkdrop-ingestion-e2e.js
       node_modules\electron\dist\electron.exe scripts\validate-shader-core.js
       node scripts\normalize-shaders.js --input <dir> --output <dir> --manifest <file> --dry-run
+      node scripts\validate-audio-daemon.js --json
+      node scripts\validate-milkdrop-native.js --json
   - name: build
     contents: |
       node build.js

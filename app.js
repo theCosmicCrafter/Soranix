@@ -3766,6 +3766,39 @@ async function showAbout() {
    If Spotify's protected audio turns out to be silent in that capture, the visualizers fall back
    to the simulated beat. */
 const AUD = { ctx: null, src: null, an: null, freq: null, time: null, telemetry: null, tried: false, ok: false, heardAt: 0 };
+const NATIVE_AUD = { frame: null, receivedAt: 0, frames: 0, errors: 0, captureSequence: -1, captureSequenceAt: 0 };
+function decodeBase64Bytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+function decodeNativeSpectrum(frame) {
+  if (!frame) return frame;
+  try {
+    if (!(frame.frequency instanceof Uint8Array) && frame.spectrum_bins_u8_b64) frame.frequency = decodeBase64Bytes(frame.spectrum_bins_u8_b64);
+    if (!(frame.waveform instanceof Uint8Array) && frame.waveform_bins_u8_b64) frame.waveform = decodeBase64Bytes(frame.waveform_bins_u8_b64);
+  } catch { NATIVE_AUD.errors++; }
+  return frame;
+}
+if (window.desktop?.onNativeAudio) {
+  window.desktop.onNativeAudio(frame => {
+    if (!frame || frame.schema_version !== 'soranix.audio.v1') return;
+    NATIVE_AUD.frame = decodeNativeSpectrum(frame);
+    NATIVE_AUD.receivedAt = performance.now();
+    if (Number.isFinite(frame.capture_sample_frames_total) && frame.capture_sample_frames_total !== NATIVE_AUD.captureSequence) {
+      NATIVE_AUD.captureSequence = frame.capture_sample_frames_total;
+      NATIVE_AUD.captureSequenceAt = performance.now();
+    }
+    NATIVE_AUD.frames++;
+  });
+}
+function nativeAudioTelemetryFrame() {
+  const now = performance.now();
+  if (!NATIVE_AUD.frame || now - NATIVE_AUD.receivedAt > 750) return null;
+  if (Number.isFinite(NATIVE_AUD.frame.capture_sample_frames_total) && now - NATIVE_AUD.captureSequenceAt > 750) return null;
+  return NATIVE_AUD.frame;
+}
 async function startAudioCapture() {
   if (AUD.tried) return AUD.ok;
   AUD.tried = true;
@@ -3795,15 +3828,22 @@ async function startAudioCapture() {
   return AUD.ok;
 }
 function audioTelemetryFrame() {
-  return AUD.ok && AUD.telemetry ? AUD.telemetry.update() : null;
+  return nativeAudioTelemetryFrame() || (AUD.ok && AUD.telemetry ? AUD.telemetry.update() : null);
 }
-window.soranixAudioTelemetry = () => AUD.telemetry ? AUD.telemetry.telemetry(true) : null;
+window.soranixAudioTelemetry = () => nativeAudioTelemetryFrame() || (AUD.telemetry ? AUD.telemetry.telemetry(true) : null);
 window.soranixVisualizerPerformance = async () => ({
   shader: MD.shader?.performanceStats ? MD.shader.performanceStats() : null,
   gpu: window.desktop?.gpuMemory ? await window.desktop.gpuMemory().catch(() => null) : null,
   engine: MD.engine,
   aiTextureSize: MD.shader?.aiTextureSize || '',
   aiTexture: window.__soranixAiTexStats || null,
+  nativeAudio: {
+    frames: NATIVE_AUD.frames,
+    fresh: !!nativeAudioTelemetryFrame(),
+    captureAgeMs: NATIVE_AUD.captureSequenceAt ? Math.round(performance.now() - NATIVE_AUD.captureSequenceAt) : null,
+    errors: NATIVE_AUD.errors,
+    status: window.desktop?.nativeAudioStatus ? await window.desktop.nativeAudioStatus().catch(() => null) : null,
+  },
 });
 /* true while the capture actually hears something (checked a few times a second) */
 function audioLive() {
