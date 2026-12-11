@@ -24,8 +24,8 @@ cargo run --manifest-path audio-daemon/Cargo.toml -- --dry-run
 ## Run
 
 ```powershell
-target\release\soranix-audio-daemon.exe --rate 60 --fft-size 2048
-target\release\soranix-audio-daemon.exe --rate 120 --duration 30
+audio-daemon\target\release\soranix-audio-daemon.exe --rate 60 --fft-size 2048
+audio-daemon\target\release\soranix-audio-daemon.exe --rate 120 --duration 30
 ```
 
 Options:
