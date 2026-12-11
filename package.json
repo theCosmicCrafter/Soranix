@@ -17,6 +17,7 @@
     "validate:performance": "node scripts/validate-performance-e2e.js",
     "build:audio-daemon": "cargo build --release --manifest-path audio-daemon/Cargo.toml",
     "validate:audio-daemon": "node scripts/validate-audio-daemon.js --json",
+    "validate:audio-daemon-live": "node scripts/validate-audio-daemon-live.js --json",
     "build:milkdrop-native": "cargo build --release --manifest-path milkdrop-native/Cargo.toml",
     "validate:milkdrop-native": "node scripts/validate-milkdrop-native.js --json"
   },

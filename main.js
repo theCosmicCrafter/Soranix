@@ -372,7 +372,7 @@ app.on('before-quit', () => { try { AI_TEX.server?.close(); } catch {} });
 /* Native Rust WASAPI loopback telemetry daemon. It emits newline-delimited
    soranix.audio.v1 JSON on stdout; the renderer uses fresh frames in preference
    to Chromium's display-media loopback telemetry. */
-const NATIVE_AUDIO = { proc: null, restarting: false, stopping: false, lastFrame: null, lastFrameAt: 0, restarts: 0, error: '', path: '' };
+const NATIVE_AUDIO = { proc: null, restarting: false, stopping: false, restartTimer: null, lastFrame: null, lastFrameAt: 0, restarts: 0, error: '', path: '' };
 function nativeAudioDaemonPath() {
   const exe = 'soranix-audio-daemon.exe';
   const candidates = [
@@ -419,7 +419,14 @@ function startNativeAudioDaemon() {
       stderrBuf += chunk;
       const lines = stderrBuf.split(/\r?\n/);
       stderrBuf = lines.pop();
-      for (const line of lines.slice(-8)) if (line.trim()) console.log('[native-audio] stderr:', line.trim().slice(0, 500));
+      for (const line of lines.slice(-8)) {
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.error) NATIVE_AUDIO.error = msg.error;
+        } catch {}
+        console.log('[native-audio] stderr:', line.trim().slice(0, 500));
+      }
     });
     proc.on('error', e => { NATIVE_AUDIO.error = e.message; });
     proc.on('exit', (code, signal) => {
@@ -428,7 +435,7 @@ function startNativeAudioDaemon() {
       NATIVE_AUDIO.restarts++;
       if (NATIVE_AUDIO.restarts <= 4) {
         NATIVE_AUDIO.restarting = true;
-        setTimeout(() => { NATIVE_AUDIO.restarting = false; startNativeAudioDaemon(); }, 1000 * NATIVE_AUDIO.restarts);
+        NATIVE_AUDIO.restartTimer = setTimeout(() => { NATIVE_AUDIO.restarting = false; NATIVE_AUDIO.restartTimer = null; startNativeAudioDaemon(); }, 1000 * NATIVE_AUDIO.restarts);
       } else if (!NATIVE_AUDIO.error) {
         NATIVE_AUDIO.error = `exited (${code || signal || 'unknown'})`;
         console.log('[native-audio] daemon stopped; using Chromium loopback telemetry');
@@ -444,6 +451,8 @@ function startNativeAudioDaemon() {
 }
 function stopNativeAudioDaemon() {
   NATIVE_AUDIO.stopping = true;
+  if (NATIVE_AUDIO.restartTimer) clearTimeout(NATIVE_AUDIO.restartTimer);
+  NATIVE_AUDIO.restartTimer = null;
   try { NATIVE_AUDIO.proc?.kill(); } catch {}
   NATIVE_AUDIO.proc = null;
 }

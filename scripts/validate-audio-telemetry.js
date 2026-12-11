@@ -58,5 +58,6 @@ const wire = telemetry.telemetry(true);
 assert(wire.schema_version === 'soranix.audio.v1', 'wrong schema version');
 assert(wire.sample_rate_hz === 48000, 'wrong sample rate');
 assert(typeof wire.spectrum_bins_u8_b64 === 'string' && wire.spectrum_bins_u8_b64.length > 100, 'missing spectrum payload');
+assert(typeof wire.waveform_bins_u8_b64 === 'string' && wire.waveform_bins_u8_b64.length > 100, 'missing waveform payload');
 for (const key of ['sub_bass', 'bass', 'low_mid', 'mid', 'high_mid', 'treble']) assert(key in wire.bands, 'missing band ' + key);
 console.log('audio telemetry validation passed: band isolation, release dynamics, beat onset, and soranix.audio.v1 wire schema');

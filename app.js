@@ -3767,13 +3767,17 @@ async function showAbout() {
    to the simulated beat. */
 const AUD = { ctx: null, src: null, an: null, freq: null, time: null, telemetry: null, tried: false, ok: false, heardAt: 0 };
 const NATIVE_AUD = { frame: null, receivedAt: 0, frames: 0, errors: 0 };
+function decodeBase64Bytes(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 function decodeNativeSpectrum(frame) {
-  if (!frame || frame.frequency instanceof Uint8Array || !frame.spectrum_bins_u8_b64) return frame;
+  if (!frame) return frame;
   try {
-    const binary = atob(frame.spectrum_bins_u8_b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    frame.frequency = bytes;
+    if (!(frame.frequency instanceof Uint8Array) && frame.spectrum_bins_u8_b64) frame.frequency = decodeBase64Bytes(frame.spectrum_bins_u8_b64);
+    if (!(frame.waveform instanceof Uint8Array) && frame.waveform_bins_u8_b64) frame.waveform = decodeBase64Bytes(frame.waveform_bins_u8_b64);
   } catch { NATIVE_AUD.errors++; }
   return frame;
 }

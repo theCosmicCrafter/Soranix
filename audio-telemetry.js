@@ -152,7 +152,10 @@ class SoranixAudioTelemetry {
       beat_impulse: frame.beat_impulse,
       bpm_estimate: frame.bpm_estimate,
     };
-    if (includeSpectrum) message.spectrum_bins_u8_b64 = bytesToBase64(this.spectrum1024());
+    if (includeSpectrum) {
+      message.spectrum_bins_u8_b64 = bytesToBase64(this.spectrum1024());
+      message.waveform_bins_u8_b64 = bytesToBase64(this.waveform1024());
+    }
     return message;
   }
 }

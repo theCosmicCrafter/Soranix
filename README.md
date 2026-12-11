@@ -223,6 +223,7 @@ powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1   # dist\Sorani
 - `npm start` runs the app straight from the source folder.
 - `node scripts\validate-audio-telemetry.js` checks the FFT band, beat and telemetry wire-format logic.
 - `node scripts\validate-audio-daemon.js --json` builds if needed and runs the Rust WASAPI daemon's synthetic 60 Hz / 1 kHz / 10 kHz DSP self-test without requiring an audio device.
+- `node scripts\validate-audio-daemon-live.js --json` validates real WASAPI loopback capture on Windows; use `--duration 1800 --expect-audio` while music plays for the 30-minute production stress gate.
 - `node scripts\validate-milkdrop-native.js --json` headlessly renders the deterministic native MilkDrop smoke preset through `wgpu` and checks nonblank, diverse frame output.
 - `node_modules\electron\dist\electron.exe scripts\validate-shader-core.js` compiles and renders registered shaders in a real WebGL2 context. Use `--start` and `--end` for batches; the committed corpus was validated in batches covering all 163 registered entries, plus the compositor/PBO smoke checks in every batch.
 - `node scripts\validate-milkdrop-ingestion-e2e.js` checks local `.milk` scanning, conversion, caching, quarantine files and renderer IPC end to end.

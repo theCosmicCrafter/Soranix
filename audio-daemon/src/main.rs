@@ -152,6 +152,7 @@ struct TelemetryFrame {
     beat_impulse: f32,
     bpm_estimate: Option<f32>,
     spectrum_bins_u8_b64: String,
+    waveform_bins_u8_b64: String,
     fft_compute_us: u64,
     capture_underruns: u64,
     capture_discontinuities: u64,
@@ -372,6 +373,15 @@ impl Dsp {
             clamp01(self.bands.bass * 0.36 + self.bands.mid * 0.26 + self.energy * 0.38);
         self.mood += (mood_target - self.mood) * (1.0 - (-dt / 3.5).exp());
 
+        let mut waveform = [128u8; 1024];
+        if !mono.is_empty() {
+            for (i, out) in waveform.iter_mut().enumerate() {
+                let index = (i as f32 / 1024.0 * mono.len() as f32) as usize;
+                let sample = mono[index.min(mono.len() - 1)];
+                *out = (sample.clamp(-1.0, 1.0) * 127.0 + 128.0).round() as u8;
+            }
+        }
+
         Ok((
             TelemetryFrame {
                 schema_version: "soranix.audio.v1",
@@ -384,6 +394,7 @@ impl Dsp {
                 beat_impulse: clamp01(self.beat),
                 bpm_estimate: if self.bpm > 0.0 { Some(self.bpm) } else { None },
                 spectrum_bins_u8_b64: BASE64.encode(&self.spectrum),
+                waveform_bins_u8_b64: BASE64.encode(waveform),
                 fft_compute_us,
                 capture_underruns: underruns,
                 capture_discontinuities: discontinuities,

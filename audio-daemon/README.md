@@ -36,6 +36,15 @@ Options:
 - `--dry-run`: configuration validation plus self-test, no audio device.
 - `--self-test`: synthetic DSP validation, no audio device.
 
+## Validate a live Windows endpoint
+
+```powershell
+node scripts\validate-audio-daemon-live.js --json
+node scripts\validate-audio-daemon-live.js --duration 1800 --expect-audio --json
+```
+
+The short command validates endpoint startup, NDJSON schema, emission count/rate jitter, FFT compute, and capture counters for ten seconds. The long command is the production 30-minute stress gate; play continuous music while it runs so `--expect-audio` can require nonzero energy plus zero capture underruns and discontinuities.
+
 ## Output contract
 
 Telemetry lines contain:
@@ -59,6 +68,7 @@ Telemetry lines contain:
   "beat_impulse": 0,
   "bpm_estimate": null,
   "spectrum_bins_u8_b64": "",
+  "waveform_bins_u8_b64": "",
   "fft_compute_us": 0,
   "capture_underruns": 0,
   "capture_discontinuities": 0
