@@ -35,7 +35,7 @@ The validation renders `fixtures/soranix-native-smoke.milk` at 160x90 and writes
 Dry validation without opening a GPU:
 
 ```powershell
-target\release\soranix-milkdrop-native.exe --preset fixtures/soranix-native-smoke.milk --dry-run
+milkdrop-native\target\release\soranix-milkdrop-native.exe --preset milkdrop-native\fixtures\soranix-native-smoke.milk --dry-run
 ```
 
 ## Render quarantined presets
@@ -49,7 +49,7 @@ After Soranix has scanned local presets, its quarantine file is normally:
 Run:
 
 ```powershell
-target\release\soranix-milkdrop-native.exe `
+milkdrop-native\target\release\soranix-milkdrop-native.exe `
   --quarantine "$env:LOCALAPPDATA\Soranix\presets\milkdrop\quarantine.json" `
   --frames 120 --width 640 --height 360 `
   --output-dir milkdrop-native\target\quarantine-render

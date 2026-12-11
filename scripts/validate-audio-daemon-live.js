@@ -33,21 +33,26 @@ const fail = (error, extra = {}) => {
 };
 if (!(config.duration >= 2 && config.duration <= 3600)) fail('duration must be between 2 and 3600 seconds');
 if (!(config.rate >= 30 && config.rate <= 120)) fail('rate must be between 30 and 120 Hz');
-if (!(config.fftSize >= 512 && config.fftSize <= 16384) || (config.fftSize & (config.fftSize - 1))) fail('fft-size must be a power of two between 512 and 16384');
+if (!(config.fftSize >= 1024 && config.fftSize <= 16384) || (config.fftSize & (config.fftSize - 1))) fail('fft-size must be a power of two between 1024 and 16384');
 if (process.platform !== 'win32' && !config.dryRun) fail('live WASAPI validation requires Windows');
 
 const exeName = process.platform === 'win32' ? 'soranix-audio-daemon.exe' : 'soranix-audio-daemon';
+const releaseBinary = path.join(ROOT, 'audio-daemon', 'target', 'release', exeName);
 const candidates = [
-  config.binary,
   path.join(ROOT, 'audio-daemon', exeName),
-  path.join(ROOT, 'audio-daemon', 'target', 'release', exeName),
+  releaseBinary,
   path.join(ROOT, 'audio-daemon', 'target', 'debug', exeName),
-].filter(Boolean);
-let binary = candidates.find(fs.existsSync) || '';
-if (config.build) {
+];
+let binary = '';
+if (config.binary) {
+  if (!fs.existsSync(config.binary)) fail('explicit binary does not exist', { binary: config.binary });
+  binary = config.binary;
+} else if (config.build) {
   emit('daemon_build_started', { profile: 'release' });
   const build = spawnSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'audio-daemon', 'Cargo.toml')], { encoding: 'utf8' });
   if (build.status !== 0) fail('cargo release build failed', { stderr: String(build.stderr || '').slice(-4000) });
+  binary = fs.existsSync(releaseBinary) ? releaseBinary : '';
+} else {
   binary = candidates.find(fs.existsSync) || '';
 }
 if (!binary) fail('daemon executable not found', { candidates });
@@ -66,6 +71,7 @@ const schemaOk = frame => frame && frame.schema_version === 'soranix.audio.v1'
   && frame.bands && ['sub_bass', 'bass', 'low_mid', 'mid', 'high_mid', 'treble'].every(k => Number.isFinite(frame.bands[k]))
   && Number.isFinite(frame.energy_rms) && Number.isFinite(frame.mood_slow)
   && Number.isFinite(frame.beat_impulse) && Number.isFinite(frame.fft_compute_us)
+  && Number.isFinite(frame.capture_sample_frames_total)
   && typeof frame.spectrum_bins_u8_b64 === 'string'
   && typeof frame.waveform_bins_u8_b64 === 'string'
   && Buffer.from(frame.spectrum_bins_u8_b64, 'base64').length === 1024
@@ -136,10 +142,11 @@ child.on('exit', (code, signal) => {
   const invalidFrames = frames.filter(x => !x.valid).length;
   const meanInterval = intervals.length ? intervals.reduce((a, b) => a + b, 0) / intervals.length : 0;
   const p95Interval = percentile(intervals, 0.95);
-  const maxFftUs = Math.max(0, ...frames.map(x => x.fft_compute_us));
-  const maxEnergy = Math.max(0, ...frames.map(x => x.energy_rms));
-  const discontinuities = Math.max(0, ...frames.map(x => x.capture_discontinuities), finished?.capture_discontinuities || 0);
-  const underruns = Math.max(0, ...frames.map(x => x.capture_underruns), finished?.capture_underruns || 0);
+  const maxOf = selector => frames.reduce((max, frame) => Math.max(max, selector(frame)), 0);
+  const maxFftUs = maxOf(x => x.fft_compute_us);
+  const maxEnergy = maxOf(x => x.energy_rms);
+  const discontinuities = Math.max(maxOf(x => x.capture_discontinuities), finished?.capture_discontinuities || 0);
+  const underruns = Math.max(maxOf(x => x.capture_underruns), finished?.capture_underruns || 0);
   const result = {
     exitCode: code,
     signal,

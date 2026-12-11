@@ -31,7 +31,7 @@ audio-daemon\target\release\soranix-audio-daemon.exe --rate 120 --duration 30
 Options:
 
 - `--rate`: telemetry rate, 30-120 Hz; default `60`.
-- `--fft-size`: power-of-two FFT size from 512 through 16384; default `2048`. Band edges are frequency-equivalent scalings of the canonical 2048-point map.
+- `--fft-size`: power-of-two FFT size from 1024 through 16384; default `2048`. Band edges are frequency-equivalent scalings of the canonical 2048-point map.
 - `--duration`: optional stop time in seconds; omit it for continuous daemon operation.
 - `--dry-run`: configuration validation plus self-test, no audio device.
 - `--self-test`: synthetic DSP validation, no audio device.
@@ -71,11 +71,12 @@ Telemetry lines contain:
   "waveform_bins_u8_b64": "",
   "fft_compute_us": 0,
   "capture_underruns": 0,
-  "capture_discontinuities": 0
+  "capture_discontinuities": 0,
+  "capture_sample_frames_total": 0
 }
 ```
 
-Lifecycle and diagnostic lines have an `event` field instead of `schema_version`. Electron's `main.js` parses stdout NDJSON, forwards telemetry frames to the renderer as `native-audio-frame`, exposes `native-audio-status`, and kills the daemon before quitting.
+Lifecycle and diagnostic lines have an `event` field instead of `schema_version`. `capture_sample_frames_total` increases when newly captured PCM arrives, allowing the renderer to distinguish live silence from a stalled capture. Electron's `main.js` parses stdout NDJSON, forwards telemetry frames to the renderer as `native-audio-frame`, exposes `native-audio-status`, and kills the daemon before quitting.
 
 ## WASAPI behavior
 

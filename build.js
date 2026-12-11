@@ -44,12 +44,14 @@ for (const name of RUNTIME_PACKAGES) {
 
 step('Building the native audio daemon');
 const daemonTarget = path.join(ROOT, 'audio-daemon', 'target', 'release', 'soranix-audio-daemon.exe');
+let daemonBuildOk = false;
 try {
   execFileSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'audio-daemon', 'Cargo.toml')], { stdio: 'inherit' });
+  daemonBuildOk = true;
 } catch (e) {
   console.log('Warning: Rust audio daemon build unavailable; packaged visualizers will use Chromium loopback fallback. ' + e.message);
 }
-if (fs.existsSync(daemonTarget)) {
+if (daemonBuildOk && fs.existsSync(daemonTarget)) {
   fs.mkdirSync(path.join(appDir, 'audio-daemon'), { recursive: true });
   fs.copyFileSync(daemonTarget, path.join(appDir, 'audio-daemon', 'soranix-audio-daemon.exe'));
 } else {
@@ -58,12 +60,14 @@ if (fs.existsSync(daemonTarget)) {
 
 step('Building the native MilkDrop escalation renderer');
 const milkdropNativeTarget = path.join(ROOT, 'milkdrop-native', 'target', 'release', 'soranix-milkdrop-native.exe');
+let milkdropNativeBuildOk = false;
 try {
   execFileSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'milkdrop-native', 'Cargo.toml')], { stdio: 'inherit' });
+  milkdropNativeBuildOk = true;
 } catch (e) {
   console.log('Warning: native MilkDrop renderer build unavailable; quarantined presets remain WebGL-only. ' + e.message);
 }
-if (fs.existsSync(milkdropNativeTarget)) {
+if (milkdropNativeBuildOk && fs.existsSync(milkdropNativeTarget)) {
   fs.mkdirSync(path.join(appDir, 'milkdrop-native'), { recursive: true });
   fs.copyFileSync(milkdropNativeTarget, path.join(appDir, 'milkdrop-native', 'soranix-milkdrop-native.exe'));
 } else {

@@ -115,10 +115,17 @@ fn scan_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         return Err(anyhow!("input directory does not exist: {}", dir.display()));
     }
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("inspect {}", entry.path().display()))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
             scan_dir(&path, out)?;
-        } else if is_preset(&path) {
+        } else if file_type.is_file() && is_preset(&path) {
             out.push(path);
         }
     }
@@ -198,8 +205,9 @@ fn validate_cli(cli: &Cli) -> Result<()> {
 }
 
 fn synthetic_pcm(frame: u32, sample_rate: u32, fps: u32) -> Vec<f32> {
-    let count = (sample_rate / fps).max(128) as usize;
-    let start = frame as u64 * count as u64;
+    let start = frame as u64 * sample_rate as u64 / fps as u64;
+    let end = (frame as u64 + 1) * sample_rate as u64 / fps as u64;
+    let count = (end - start).max(1) as usize;
     let mut out = Vec::with_capacity(count * 2);
     for i in 0..count {
         let n = start + i as u64;
@@ -271,12 +279,21 @@ fn sanitize_name(path: &Path) -> String {
         .collect()
 }
 
+fn stable_path_id(path: &Path) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in path.display().to_string().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn write_ppm(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     let mut file = BufWriter::new(
         fs::File::create(path).with_context(|| format!("create {}", path.display()))?,
     );
     write!(file, "P6\n{} {}\n255\n", width, height)?;
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         file.write_all(&px[..3])?;
     }
     file.flush()?;
@@ -285,27 +302,31 @@ fn write_ppm(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
 
 fn render_preset(gpu: &lactea_host::gpu::Gpu, file: &Path, cli: &Cli) -> PresetResult {
     let file_name = file.display().to_string();
+    let mut loaded = false;
+    let mut completed_frames = 0u32;
     let result = (|| -> Result<(u32, Vec<u8>, f64, f64)> {
         let bytes = fs::read(file).with_context(|| format!("read preset {}", file.display()))?;
-        let mut cfg = EngineConfig::default();
-        cfg.width = cli.width;
-        cfg.height = cli.height;
-        cfg.output_format = wgpu::TextureFormat::Rgba8Unorm;
-        cfg.sample_rate = cli.sample_rate;
-        cfg.fps = cli.fps;
-        cfg.auto_compat = true;
+        let cfg = EngineConfig {
+            width: cli.width,
+            height: cli.height,
+            output_format: wgpu::TextureFormat::Rgba8Unorm,
+            sample_rate: cli.sample_rate,
+            fps: cli.fps,
+            auto_compat: true,
+            ..Default::default()
+        };
         let mut engine =
             Engine::new(&gpu.device, &gpu.queue, cfg).context("create lactea engine")?;
         engine
             .load_preset(
                 &bytes,
-                &file
-                    .file_name()
+                file.file_name()
                     .and_then(|x| x.to_str())
                     .unwrap_or("preset"),
                 Transition::Cut,
             )
             .context("load preset")?;
+        loaded = true;
         let (texture, view) = create_target(&gpu.device, cli.width, cli.height);
         let mut reader = FrameReader::new(&gpu.device, cli.width, cli.height, 3);
         let mut frame_times = Vec::with_capacity(cli.frames as usize);
@@ -322,9 +343,12 @@ fn render_preset(gpu: &lactea_host::gpu::Gpu, file: &Path, cli: &Cli) -> PresetR
                     frame,
                 },
             );
-            reader.copy(&mut encoder, &texture);
+            if frame + 1 == cli.frames && !reader.copy(&mut encoder, &texture) {
+                return Err(anyhow!("final frame readback slot was unavailable"));
+            }
             gpu.queue.submit(Some(encoder.finish()));
             reader.submitted();
+            completed_frames = frame + 1;
             frame_times.push(started.elapsed().as_secs_f64() * 1000.0);
         }
         let mut pixels = vec![0u8; reader.frame_len()];
@@ -344,7 +368,7 @@ fn render_preset(gpu: &lactea_host::gpu::Gpu, file: &Path, cli: &Cli) -> PresetR
             let (mean_rgb, nonzero_percent, sampled_unique_colors) = frame_stats(&pixels);
             let mut frame_file = None;
             if let Some(dir) = &cli.output_dir {
-                let name = sanitize_name(file) + ".ppm";
+                let name = format!("{}_{:016x}.ppm", sanitize_name(file), stable_path_id(file));
                 let out = dir.join(&name);
                 match write_ppm(&out, cli.width, cli.height, &pixels) {
                     Ok(()) => frame_file = Some(out.display().to_string()),
@@ -386,8 +410,8 @@ fn render_preset(gpu: &lactea_host::gpu::Gpu, file: &Path, cli: &Cli) -> PresetR
         }
         Err(err) => PresetResult {
             file: file_name,
-            loaded: false,
-            rendered_frames: 0,
+            loaded,
+            rendered_frames: completed_frames,
             mean_rgb: 0.0,
             nonzero_percent: 0.0,
             sampled_unique_colors: 0,

@@ -3766,7 +3766,7 @@ async function showAbout() {
    If Spotify's protected audio turns out to be silent in that capture, the visualizers fall back
    to the simulated beat. */
 const AUD = { ctx: null, src: null, an: null, freq: null, time: null, telemetry: null, tried: false, ok: false, heardAt: 0 };
-const NATIVE_AUD = { frame: null, receivedAt: 0, frames: 0, errors: 0 };
+const NATIVE_AUD = { frame: null, receivedAt: 0, frames: 0, errors: 0, captureSequence: -1, captureSequenceAt: 0 };
 function decodeBase64Bytes(text) {
   const binary = atob(text);
   const bytes = new Uint8Array(binary.length);
@@ -3786,11 +3786,17 @@ if (window.desktop?.onNativeAudio) {
     if (!frame || frame.schema_version !== 'soranix.audio.v1') return;
     NATIVE_AUD.frame = decodeNativeSpectrum(frame);
     NATIVE_AUD.receivedAt = performance.now();
+    if (Number.isFinite(frame.capture_sample_frames_total) && frame.capture_sample_frames_total !== NATIVE_AUD.captureSequence) {
+      NATIVE_AUD.captureSequence = frame.capture_sample_frames_total;
+      NATIVE_AUD.captureSequenceAt = performance.now();
+    }
     NATIVE_AUD.frames++;
   });
 }
 function nativeAudioTelemetryFrame() {
-  if (!NATIVE_AUD.frame || performance.now() - NATIVE_AUD.receivedAt > 750) return null;
+  const now = performance.now();
+  if (!NATIVE_AUD.frame || now - NATIVE_AUD.receivedAt > 750) return null;
+  if (Number.isFinite(NATIVE_AUD.frame.capture_sample_frames_total) && now - NATIVE_AUD.captureSequenceAt > 750) return null;
   return NATIVE_AUD.frame;
 }
 async function startAudioCapture() {
@@ -3834,6 +3840,7 @@ window.soranixVisualizerPerformance = async () => ({
   nativeAudio: {
     frames: NATIVE_AUD.frames,
     fresh: !!nativeAudioTelemetryFrame(),
+    captureAgeMs: NATIVE_AUD.captureSequenceAt ? Math.round(performance.now() - NATIVE_AUD.captureSequenceAt) : null,
     errors: NATIVE_AUD.errors,
     status: window.desktop?.nativeAudioStatus ? await window.desktop.nativeAudioStatus().catch(() => null) : null,
   },

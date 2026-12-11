@@ -31,21 +31,25 @@ const fail = (error, extra = {}) => {
 };
 
 if (!(config.rate >= 30 && config.rate <= 120)) fail('rate must be between 30 and 120 Hz');
-if (!(config.fftSize >= 512 && config.fftSize <= 16384) || (config.fftSize & (config.fftSize - 1))) fail('fft-size must be a power of two between 512 and 16384');
+if (!(config.fftSize >= 1024 && config.fftSize <= 16384) || (config.fftSize & (config.fftSize - 1))) fail('fft-size must be a power of two between 1024 and 16384');
 
 const exeName = process.platform === 'win32' ? 'soranix-audio-daemon.exe' : 'soranix-audio-daemon';
+const releaseBinary = path.join(ROOT, 'audio-daemon', 'target', 'release', exeName);
 const candidates = [
-  config.binary,
   path.join(ROOT, 'audio-daemon', exeName),
-  path.join(ROOT, 'audio-daemon', 'target', 'release', exeName),
+  releaseBinary,
   path.join(ROOT, 'audio-daemon', 'target', 'debug', exeName),
-].filter(Boolean);
-let binary = candidates.find(fs.existsSync) || '';
-
-if (config.build) {
+];
+let binary = '';
+if (config.binary) {
+  if (!fs.existsSync(config.binary)) fail('explicit binary does not exist', { binary: config.binary });
+  binary = config.binary;
+} else if (config.build) {
   emit('daemon_build_started', { profile: 'release' });
   const build = spawnSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'audio-daemon', 'Cargo.toml')], { encoding: 'utf8' });
   if (build.status !== 0) fail('cargo release build failed', { stderr: String(build.stderr || '').slice(-4000) });
+  binary = fs.existsSync(releaseBinary) ? releaseBinary : '';
+} else {
   binary = candidates.find(fs.existsSync) || '';
 }
 if (!binary) fail('daemon executable not found', { candidates });

@@ -156,6 +156,7 @@ struct TelemetryFrame {
     fft_compute_us: u64,
     capture_underruns: u64,
     capture_discontinuities: u64,
+    capture_sample_frames_total: u64,
 }
 
 fn clamp01(v: f32) -> f32 {
@@ -200,11 +201,17 @@ struct Dsp {
     logical_now_ms: f32,
 }
 
+fn scaled_band_range(spec: &BandSpec, bins: usize) -> Option<(usize, usize)> {
+    let first = (spec.first * bins).div_ceil(1024);
+    let end = (spec.last * bins / 1024).min(bins.saturating_sub(1));
+    (first <= end).then_some((first, end))
+}
+
 impl Dsp {
     fn new(fft_size: usize) -> Result<Self> {
-        if !(512..=16384).contains(&fft_size) || !fft_size.is_power_of_two() {
+        if !(1024..=16384).contains(&fft_size) || !fft_size.is_power_of_two() {
             return Err(anyhow!(
-                "fft-size must be a power of two between 512 and 16384"
+                "fft-size must be a power of two between 1024 and 16384; 512 cannot resolve the canonical sub-bass band"
             ));
         }
         let mut planner = FftPlanner::new();
@@ -237,6 +244,7 @@ impl Dsp {
         now_ms: f32,
         underruns: u64,
         discontinuities: u64,
+        capture_sample_frames_total: u64,
         sample_rate_hz: u32,
     ) -> Result<(TelemetryFrame, u64)> {
         let dt = self
@@ -271,8 +279,8 @@ impl Dsp {
             let first = out_bin * bins / 1024;
             let last = ((out_bin + 1) * bins / 1024).max(first + 1).min(bins);
             let mut peak = 0.0f32;
-            for i in first..last {
-                peak = peak.max(self.norm[i]);
+            for value in self.norm.iter().take(last).skip(first) {
+                peak = peak.max(*value);
             }
             self.spectrum[out_bin] = (peak * 255.0).round() as u8;
         }
@@ -286,15 +294,13 @@ impl Dsp {
         self.energy += (rms - self.energy) * energy_alpha;
 
         for spec in BANDS {
-            let first = spec.first * bins / 1024;
-            let end = (spec.last * bins / 1024).min(bins.saturating_sub(1));
-            if first > end {
+            let Some((first, end)) = scaled_band_range(&spec, bins) else {
                 continue;
-            }
+            };
             let mut sum = 0.0;
             let mut count = 0usize;
-            for i in first..=end {
-                sum += self.norm[i];
+            for value in self.norm.iter().take(end + 1).skip(first) {
+                sum += *value;
                 count += 1;
             }
             let target = clamp01(if count > 0 { sum / count as f32 } else { 0.0 } * 1.28);
@@ -398,6 +404,7 @@ impl Dsp {
                 fft_compute_us,
                 capture_underruns: underruns,
                 capture_discontinuities: discontinuities,
+                capture_sample_frames_total,
             },
             fft_compute_us,
         ))
@@ -439,6 +446,7 @@ struct SharedCapture {
     capacity: usize,
     discontinuities: AtomicU64,
     timeouts: AtomicU64,
+    sample_frames_total: AtomicU64,
 }
 
 impl SharedCapture {
@@ -448,10 +456,13 @@ impl SharedCapture {
             capacity,
             discontinuities: AtomicU64::new(0),
             timeouts: AtomicU64::new(0),
+            sample_frames_total: AtomicU64::new(0),
         }
     }
 
     fn push_mono(&self, values: &[f32]) {
+        self.sample_frames_total
+            .fetch_add(values.len() as u64, Ordering::Relaxed);
         let mut queue = self.samples.lock().expect("capture sample mutex poisoned");
         for value in values {
             if queue.len() >= self.capacity {
@@ -546,33 +557,43 @@ fn capture_loop_inner(
     let mut mono_scratch = Vec::with_capacity(4096);
 
     loop {
-        match capture_client.read_from_device(&mut raw) {
-            Ok((frames, info)) => {
-                if info.flags.data_discontinuity || info.flags.timestamp_error {
-                    shared.discontinuities.fetch_add(1, Ordering::Relaxed);
-                }
-                if frames > 0 {
-                    mono_scratch.clear();
-                    let bytes = frames as usize * blockalign;
-                    for frame in raw[..bytes].chunks_exact(blockalign) {
-                        let mut acc = 0.0f32;
-                        for ch in 0..channels {
-                            let offset = ch * 4;
-                            acc += f32::from_le_bytes([
-                                frame[offset],
-                                frame[offset + 1],
-                                frame[offset + 2],
-                                frame[offset + 3],
-                            ]);
-                        }
-                        mono_scratch.push(acc / channels as f32);
+        loop {
+            match capture_client.read_from_device(&mut raw) {
+                Ok((frames, info)) => {
+                    if info.flags.data_discontinuity || info.flags.timestamp_error {
+                        shared.discontinuities.fetch_add(1, Ordering::Relaxed);
                     }
-                    shared.push_mono(&mono_scratch);
+                    if frames > 0 {
+                        mono_scratch.clear();
+                        let bytes = frames as usize * blockalign;
+                        for frame in raw[..bytes].chunks_exact(blockalign) {
+                            let mut acc = 0.0f32;
+                            for ch in 0..channels {
+                                let offset = ch * 4;
+                                acc += f32::from_le_bytes([
+                                    frame[offset],
+                                    frame[offset + 1],
+                                    frame[offset + 2],
+                                    frame[offset + 3],
+                                ]);
+                            }
+                            mono_scratch.push(acc / channels as f32);
+                        }
+                        shared.push_mono(&mono_scratch);
+                    }
+                }
+                Err(err) => {
+                    let _ = audio_client.stop_stream();
+                    return Err(err).context("read WASAPI loopback capture buffer");
                 }
             }
-            Err(err) => {
-                let _ = audio_client.stop_stream();
-                return Err(err).context("read WASAPI loopback capture buffer");
+            if capture_client
+                .get_next_packet_size()
+                .context("query queued WASAPI capture packet size")?
+                .unwrap_or(0)
+                == 0
+            {
+                break;
             }
         }
 
@@ -583,12 +604,12 @@ fn capture_loop_inner(
 }
 
 fn validate_cli(cli: &Cli) -> Result<()> {
-    if !(30.0..=120.0).contains(&cli.rate) {
-        return Err(anyhow!("rate must be between 30 and 120 Hz"));
+    if !cli.rate.is_finite() || !(30.0..=120.0).contains(&cli.rate) {
+        return Err(anyhow!("rate must be finite and between 30 and 120 Hz"));
     }
     if let Some(duration) = cli.duration {
-        if duration <= 0.0 {
-            return Err(anyhow!("duration must be positive"));
+        if !duration.is_finite() || duration <= 0.0 {
+            return Err(anyhow!("duration must be finite and positive"));
         }
     }
     Dsp::new(cli.fft_size)?;
@@ -637,7 +658,7 @@ fn self_test(fft_size: usize, rate: f64, out: &mut impl Write) -> Result<bool> {
         for _ in 0..90 {
             let window = synthetic_window(fft_size, sample_rate, actual_frequency, frame_offset);
             let now = dsp.logical_now(1000.0 / rate as f32);
-            let (frame, fft_us) = dsp.process(&window, now, 0, 0, sample_rate as u32)?;
+            let (frame, fft_us) = dsp.process(&window, now, 0, 0, 0, sample_rate as u32)?;
             fft_times.push(fft_us);
             last_frame = Some(frame);
             frame_offset += step;
@@ -658,7 +679,14 @@ fn self_test(fft_size: usize, rate: f64, out: &mut impl Write) -> Result<bool> {
             }
         }
         let isolation_ratio = expected_value / runner_up_value.max(0.0001);
-        let passed = expected_value > 0.001 && isolation_ratio >= 1.8;
+        let band_width = BANDS
+            .iter()
+            .find(|spec| spec.name == expected_band)
+            .and_then(|spec| scaled_band_range(spec, fft_size / 2))
+            .map(|(first, end)| end - first + 1)
+            .unwrap_or(1);
+        let strength_floor = (1.28 / band_width as f32) * 0.25;
+        let passed = expected_value > strength_floor && isolation_ratio >= 1.8;
         all_passed &= passed;
         results.push(json!({
             "case": case_name,
@@ -669,6 +697,7 @@ fn self_test(fft_size: usize, rate: f64, out: &mut impl Write) -> Result<bool> {
             "runner_up_band": runner_up_name,
             "runner_up_value": runner_up_value,
             "isolation_ratio": isolation_ratio,
+            "strength_floor": strength_floor,
             "passed": passed,
         }));
     }
@@ -720,11 +749,12 @@ fn run_daemon(cli: &Cli, out: &mut impl Write) -> Result<()> {
     let shared = Arc::new(SharedCapture::new(cli.fft_size * 8));
     let capture_shared = Arc::clone(&shared);
     let (init_tx, init_rx) = mpsc::channel::<Result<u32, String>>();
+    let (done_tx, done_rx) = mpsc::channel::<Result<(), String>>();
     let capture_thread = thread::Builder::new()
         .name("soranix-wasapi-capture".to_string())
         .spawn(move || {
             let result = capture_loop(capture_shared, init_tx);
-            if let Err(err) = result {
+            if let Err(err) = &result {
                 eprintln!(
                     "{}",
                     json!({
@@ -735,6 +765,7 @@ fn run_daemon(cli: &Cli, out: &mut impl Write) -> Result<()> {
                     })
                 );
             }
+            let _ = done_tx.send(result.map_err(|err| format!("{err:#}")));
         })
         .context("spawn WASAPI capture thread")?;
 
@@ -775,12 +806,27 @@ fn run_daemon(cli: &Cli, out: &mut impl Write) -> Result<()> {
             break;
         }
 
+        match done_rx.try_recv() {
+            Ok(Ok(())) => return Err(anyhow!("WASAPI capture stopped unexpectedly")),
+            Ok(Err(err)) => return Err(anyhow!("WASAPI capture failed: {err}")),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err(anyhow!("WASAPI capture worker disconnected"))
+            }
+        }
+
         let now_ms = started.elapsed().as_secs_f32() * 1000.0;
         let window = shared.latest_window(cli.fft_size);
         let underruns = shared.timeouts.load(Ordering::Relaxed);
         let discontinuities = shared.discontinuities.load(Ordering::Relaxed);
-        let (frame, fft_us) =
-            dsp.process(&window, now_ms, underruns, discontinuities, sample_rate)?;
+        let (frame, fft_us) = dsp.process(
+            &window,
+            now_ms,
+            underruns,
+            discontinuities,
+            shared.sample_frames_total.load(Ordering::Relaxed),
+            sample_rate,
+        )?;
         writeln!(out, "{}", serde_json::to_string(&frame)?)?;
         out.flush()?;
         frames_emitted += 1;
@@ -798,7 +844,7 @@ fn run_daemon(cli: &Cli, out: &mut impl Write) -> Result<()> {
         "daemon_stopping",
         json!({
             "frames_emitted": frames_emitted,
-            "mean_fft_compute_us": if frames_emitted > 0 { fft_us_total / frames_emitted } else { 0 },
+            "mean_fft_compute_us": fft_us_total.checked_div(frames_emitted).unwrap_or(0),
             "max_fft_compute_us": fft_us_max,
             "capture_underruns": shared.timeouts.load(Ordering::Relaxed),
             "capture_discontinuities": shared.discontinuities.load(Ordering::Relaxed),

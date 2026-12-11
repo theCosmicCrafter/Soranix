@@ -30,17 +30,22 @@ const fail = (error, extra = {}) => {
 };
 
 const exeName = process.platform === 'win32' ? 'soranix-milkdrop-native.exe' : 'soranix-milkdrop-native';
+const releaseBinary = path.join(ROOT, 'milkdrop-native', 'target', 'release', exeName);
 const candidates = [
-  config.binary,
   path.join(ROOT, 'milkdrop-native', exeName),
-  path.join(ROOT, 'milkdrop-native', 'target', 'release', exeName),
+  releaseBinary,
   path.join(ROOT, 'milkdrop-native', 'target', 'debug', exeName),
-].filter(Boolean);
-let binary = candidates.find(fs.existsSync) || '';
-if (config.build) {
+];
+let binary = '';
+if (config.binary) {
+  if (!fs.existsSync(config.binary)) fail('explicit binary does not exist', { binary: config.binary });
+  binary = config.binary;
+} else if (config.build) {
   emit('native_renderer_build_started', { profile: 'release' });
   const build = spawnSync('cargo', ['build', '--release', '--manifest-path', path.join(ROOT, 'milkdrop-native', 'Cargo.toml')], { encoding: 'utf8' });
   if (build.status !== 0) fail('cargo release build failed', { stderr: String(build.stderr || '').slice(-4000) });
+  binary = fs.existsSync(releaseBinary) ? releaseBinary : '';
+} else {
   binary = candidates.find(fs.existsSync) || '';
 }
 if (!binary) fail('native renderer executable not found', { candidates });

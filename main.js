@@ -428,19 +428,25 @@ function startNativeAudioDaemon() {
         console.log('[native-audio] stderr:', line.trim().slice(0, 500));
       }
     });
-    proc.on('error', e => { NATIVE_AUDIO.error = e.message; });
-    proc.on('exit', (code, signal) => {
+    let failureHandled = false;
+    const handleFailure = exitText => {
+      if (failureHandled || NATIVE_AUDIO.stopping) return;
+      failureHandled = true;
       if (NATIVE_AUDIO.proc === proc) NATIVE_AUDIO.proc = null;
-      if (NATIVE_AUDIO.stopping) return;
       NATIVE_AUDIO.restarts++;
       if (NATIVE_AUDIO.restarts <= 4) {
         NATIVE_AUDIO.restarting = true;
         NATIVE_AUDIO.restartTimer = setTimeout(() => { NATIVE_AUDIO.restarting = false; NATIVE_AUDIO.restartTimer = null; startNativeAudioDaemon(); }, 1000 * NATIVE_AUDIO.restarts);
       } else if (!NATIVE_AUDIO.error) {
-        NATIVE_AUDIO.error = `exited (${code || signal || 'unknown'})`;
+        NATIVE_AUDIO.error = exitText;
         console.log('[native-audio] daemon stopped; using Chromium loopback telemetry');
       }
+    };
+    proc.on('error', e => {
+      NATIVE_AUDIO.error = e.message;
+      handleFailure(`start failed (${e.message})`);
     });
+    proc.on('exit', (code, signal) => handleFailure(`exited (${code || signal || 'unknown'})`));
     console.log('[native-audio] started', exe);
     return true;
   } catch (e) {
