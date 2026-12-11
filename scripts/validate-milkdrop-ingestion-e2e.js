@@ -73,6 +73,14 @@ async function main() {
   assert(entry, 'temporary .milk file was not indexed');
   assert(entry.sha256 && entry.sha256.length === 64, 'entry has no SHA-256 fingerprint');
   assert(entry.preset && entry.preset.baseVals, 'entry does not contain a Butterchurn preset');
+  const rendererLoad = await evaluate(ws, `(async () => {
+    if (!MD.vis && !(await ensureMilkdrop())) return { error: 'MilkDrop did not start' };
+    await loadLocalMilkdropPresets(true);
+    const name = ${JSON.stringify(entry.name)};
+    return { count: MD.localCount, present: MD.local.has(name), indexed: MD.names.includes(name), shader: !!MD.shader };
+  })()`);
+  const loaded = rendererLoad?.result?.value;
+  assert(loaded?.present && loaded.indexed && loaded.count >= 1, 'converted preset did not survive renderer sanitization/indexing: ' + JSON.stringify(loaded));
   assert(fs.existsSync(path.join(milkRoot, 'compiled', entry.sha256 + '.json')), 'compiled cache file missing');
   assert(fs.existsSync(path.join(milkRoot, 'index.json')), 'index.json missing');
   assert(fs.existsSync(path.join(milkRoot, 'quarantine.json')), 'quarantine.json missing');

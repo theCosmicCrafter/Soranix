@@ -1,34 +1,26 @@
 ## What's new
 
-**Play links in Soranix**
-- Spotify, YouTube Music and SoundCloud links play in Soranix: songs, albums, playlists, artists, Spotify episodes and podcasts, and short links (youtu.be, spotify.link, on.soundcloud.com).
-- Copy a link in Discord, Telegram or your browser and a "Play in Soranix?" notification pops up. Click it to play.
-- Or press Ctrl+V on Soranix, paste into the search box and press Enter, or drag a link onto Soranix.
-- A link from another service switches Soranix over and plays it there.
-- Settings > Links: turn the copied-link notification off, or have `spotify:` links open in Soranix instead of the Spotify app (off by default; turning it off gives them back to Spotify).
+**Navidrome**
+- A 5th music service, in violet: play the music on your own Navidrome (or any Subsonic) server. Search, Discover, albums, artists, starred songs, your playlists, scrobbling, lyrics and downloads of the original files (thanks to **seegerd89**).
 
-**Minimize to tray and start with Windows**
-- Settings > Minimize to tray: Soranix gets an icon next to the clock and minimizing hides it from the taskbar. Click the icon to show or hide it; right-click it for Play / Pause, Next, Previous and Quit.
-- Settings > Open Soranix when Windows starts. With the tray on, it starts quietly in the tray.
+**Skins**
+- Soranix now comes with skins built in, and new installs start with the **Classic** skin. Also included: Classic Amber, Cherry and Emerald, Bento Classified and Nucleo NLog (main menu > Skins).
+- With a skin on, the logo keeps its service colour (green Spotify, red YouTube Music, orange SoundCloud, cyan Local), the O A I D V letters light up while they're on, and the Now Playing buttons wear the skin's colours (thanks to **seegerd89**).
 
-**Equalizer**
-- A classic 10-band equalizer window (EQ button on the player, or Alt+G) for Spotify, YouTube Music and SoundCloud.
+**New settings**
+- **Resume where you left off:** after a restart, press Play to pick the last song up where it stopped.
+- **Sound output:** pick which speakers or headphones Soranix plays on.
+- **Song popup:** a small note with the cover when a new song starts.
+- **Song on the taskbar button:** the song's name and progress on Soranix's taskbar button.
+- **Music service > Show in the logo's switch:** pick which services the logo's switch shows.
 
-**Spotify: far fewer Web API requests**
-- Playlists, albums, artists and search are read through a hidden Spotify web session (like spotifast), so Soranix hits Spotify's rate limits much less. Settings > Spotify web session.
+**Player**
+- The **O** button opens an Options menu: settings, skins, time elapsed / remaining (Ctrl+T), always on top, double size (Ctrl+D), repeat and shuffle.
+- **Crown button** (Spotify only, next to Discord in the library): switch between Spotify Premium and Spotify Free in one click, without signing in again.
+- The logo's switch now runs Navidrome, Spotify, YT Music, SoundCloud, Local.
+- **Choose your music** shows its services two per row, so every name fits.
 
-**SoundCloud**
-- Sign-in rebuilt: one SoundCloud browser, a real Chrome identity, and Google, Facebook and Apple sign-in windows work.
-- Likes, unlikes and playlist changes go through SoundCloud's own page, and liking is instant.
-- Playlists you make or like show up in the library.
-- Full control of your own playlists: rename, description, public / private, delete, remove songs and move them.
-
-**Everything else**
-- Copy link works for every song, playlist, album and artist on every service (several songs at once too).
-- Pop-ups are normal windows: you can keep using Soranix while one is open.
-- The volume bar's colour follows the level (YouTube Music red to pink, SoundCloud orange to yellow).
-- Turning the video off in YouTube Music brings the cover back.
-
-**Uses much less memory**
-- About 1.2 GB down to about 0.5 GB in Spotify mode: the hidden Spotify web session no longer loads pictures, fonts, video or DRM, and closes itself after 5 idle minutes (it reopens by itself when needed).
-- The copied-link watcher is a 5 KB helper instead of PowerShell.
+**Fixes**
+- Minimize: the player no longer gets stuck after minimizing, and comes back whole.
+- Linux: the player comes back whole after Soranix's own minimize, and stays in place when KDE moves it (thanks to **seegerd89**).
+- Mac: lowering the music while someone talks is confirmed working (thanks to **brandonpierce**).

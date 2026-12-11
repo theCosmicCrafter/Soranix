@@ -74,17 +74,21 @@ async function main() {
   const tex = new TexWebSocket('ws://127.0.0.1:8765/tex-stream');
   await new Promise((resolve, reject) => { tex.addEventListener('open', resolve, { once: true }); tex.addEventListener('error', reject, { once: true }); });
   tex.send(srnxFrame(16, 16));
-  await sleep(700);
-  const received = await evaluate(cdp, `(() => ({
-    size: MD.shader?.aiTextureSize || '',
-    mix: MD.shader?.aiMix || 0,
-    active: MD.shader?.active?.id || '',
-    stats: window.__soranixAiTexStats || null,
-    bridge: !!(window.desktop && window.desktop.onAiTexture),
-    bridgeReady: typeof aiTexBridgeReady !== 'undefined' && aiTexBridgeReady,
-    worker: typeof aiTexWorker !== 'undefined' && !!aiTexWorker,
-  }))()`, 2);
-  const value = received?.result?.value;
+  let value = null;
+  for (let i = 0; i < 25; i++) {
+    await sleep(200);
+    const received = await evaluate(cdp, `(() => ({
+      size: MD.shader?.aiTextureSize || '',
+      mix: MD.shader?.aiMix || 0,
+      active: MD.shader?.active?.id || '',
+      stats: window.__soranixAiTexStats || null,
+      bridge: !!(window.desktop && window.desktop.onAiTexture),
+      bridgeReady: typeof aiTexBridgeReady !== 'undefined' && aiTexBridgeReady,
+      worker: typeof aiTexWorker !== 'undefined' && !!aiTexWorker,
+    }))()`, 2 + i);
+    value = received?.result?.value;
+    if (value?.size === '16x16' && value.mix >= 0.5) break;
+  }
   if (value?.size !== '16x16' || value.mix < 0.5) throw new Error('texture frame did not reach the shader core: ' + JSON.stringify(value));
   tex.close(); cdp.close();
   console.log('AI texture validation passed: SRNX WebSocket ingestion, worker decode, double-buffered PBO upload, and aiMix activation');

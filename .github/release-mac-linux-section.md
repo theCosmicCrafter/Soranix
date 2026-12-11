@@ -33,8 +33,12 @@
   ./Soranix-<version>-x86_64.AppImage --no-sandbox
   ```
 
-### Not on Mac and Linux yet
+### What differs on Mac and Linux
 
-- Balance
-- Automatic updates (download new versions from this Releases page)
-- Taskbar preview buttons
+Both have the Windows version's features. A few things work a little differently:
+
+- **Updates:** Soranix tells you about a new version and installs it when you agree. The `.deb` asks for your password.
+- **Lower music while someone talks:** on Mac it needs macOS 14.4 or newer, which asks for permission the first time. On Linux it needs `pulseaudio-utils`.
+- **Copied music links:** on Mac this is off until you turn it on in Settings > Links.
+- **Player buttons:** right-click the Soranix icon in the Dock (Mac) or the taskbar (Linux), instead of the buttons under the Windows taskbar preview.
+- **Global hotkeys:** on Linux with Wayland, the desktop may keep them from working in other apps.

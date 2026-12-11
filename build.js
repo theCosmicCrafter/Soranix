@@ -9,7 +9,7 @@ const ROOT = __dirname;
 const OUT = path.join(ROOT, 'release', 'Soranix');
 const DIST = path.join(ROOT, 'node_modules', 'electron', 'dist');
 const RCEDIT = path.join(ROOT, 'node_modules', 'rcedit', 'bin', 'rcedit-x64.exe');
-const APP_FILES = ['main.js', 'preload.js', 'index.html', 'app.js', 'ytm.js', 'ytm-bridge.js', 'ytm-preload.js', 'eq-frame.js', 'spw-preload.js', 'skin.js', 'audio-telemetry.js', 'shader-core.js', 'ai-texture-worker.js', 'style.css', 'manifest.json'];
+const APP_FILES = ['main.js', 'preload.js', 'index.html', 'app.js', 'ytm.js', 'navidrome.js', 'navidrome-main.js', 'ytm-bridge.js', 'ytm-preload.js', 'eq-frame.js', 'spw-preload.js', 'skin.js', 'versions.js', 'audio-telemetry.js', 'shader-core.js', 'ai-texture-worker.js', 'style.css', 'manifest.json', 'downloads.js', 'import-dl.js', 'spf.js', 'local.js', 'local-tags.js', 'chat.js'];
 const RUNTIME_PACKAGES = [
   'milkdrop-preset-converter', 'babel-runtime', 'core-js', 'regenerator-runtime', 'ws',
   'hlslparser-js', 'lodash', 'milkdrop-eel-parser', 'milkdrop-preset-utils',
@@ -36,6 +36,8 @@ fs.copyFileSync(path.join(ROOT, 'helpers', 'clip.exe'), path.join(appDir, 'helpe
 fs.mkdirSync(path.join(appDir, 'vendor'), { recursive: true });
 for (const f of fs.readdirSync(path.join(ROOT, 'vendor')))
   fs.copyFileSync(path.join(ROOT, 'vendor', f), path.join(appDir, 'vendor', f));
+// the skins that come with Soranix (skins/CREDITS.txt)
+fs.cpSync(path.join(ROOT, 'skins'), path.join(appDir, 'skins'), { recursive: true });
 if (fs.existsSync(path.join(ROOT, 'shaders'))) fs.cpSync(path.join(ROOT, 'shaders'), path.join(appDir, 'shaders'), { recursive: true });
 for (const name of RUNTIME_PACKAGES) {
   const src = path.join(ROOT, 'node_modules', name);

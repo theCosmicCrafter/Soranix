@@ -103,7 +103,9 @@ async function getToken() {
   try { return (await refreshing).access; } catch (e) { logout('Session expired, please connect again.'); throw e; }
 }
 function logout(reason) {
-  LS.del('token'); LS.del('me');
+  const wasFree = typeof spfOn === 'function' && spfOn();
+  LS.del('token'); LS.del('me'); LS.del('tokenPremium');
+  if (wasFree) { LS.del('spFree'); SPF.on = false; window.desktop?.spw?.('logout'); window.desktop?.ytm?.('stop'); }
   try { S.player?.disconnect(); } catch {}
   S.player = null; S.deviceId = null; S.me = null; S.track = null;
   $('#acct').classList.remove('on');
@@ -155,6 +157,8 @@ async function reqSlot(bulk) {
 async function api(path, { method = 'GET', body, bulk = false, cache = 0 } = {}, attempt = 0) {
   // YouTube Music mode: Spotify is never asked for anything
   if (YT.on) throw Object.assign(new Error('not available with YouTube Music'), { status: 0, ytm: true });
+  // Spotify Free mode: reads and edits go through the open.spotify.com web session (no Client ID)
+  if (typeof spfOn === 'function' && spfOn()) return spfApi(path, { method, body, bulk, cache });
   // answers that rarely change are kept on this PC: no request while the saved one is fresh
   if (cache && method === 'GET' && attempt === 0) {
     const c = await DB.get('get:' + path);
@@ -215,6 +219,7 @@ async function api(path, { method = 'GET', body, bulk = false, cache = 0 } = {},
 
 /* ------------------------------------------------------------------ playback (Web Playback SDK) */
 function loadSDK() {
+  if (typeof spfOn === 'function' && spfOn()) return spfStartPlayer();
   if (window.Spotify) return initPlayer();
   window.onSpotifyWebPlaybackSDKReady = initPlayer;
   const s = document.createElement('script');
@@ -262,10 +267,24 @@ function onState(s) {
   renderStatus();
 }
 setInterval(() => { S.player?.getCurrentState().then(s => s && onState(s)).catch(() => {}); }, 1000);
+// Spotify Premium: poll real MSE bitrate & sample rate measured in eq-frame.js
+setInterval(async () => {
+  if (YT.on || (typeof spfOn === 'function' && spfOn()) || !S.track || S.paused || S.stopped || !window.desktop?.audioStats) return;
+  const st = await window.desktop.audioStats().catch(() => null);
+  if (!st) return;
+  let dirty = false;
+  if (st.kbps && st.kbps !== S.kbps) { S.kbps = st.kbps; dirty = true; }
+  if (st.khz && st.khz !== S.khz) { S.khz = st.khz; dirty = true; }
+  if (dirty) renderStatus();
+}, 2000);
 const curPos = () => (S.paused ? S.pos : Math.min(S.dur, S.pos + performance.now() - S.ts));
 
 function ready() {
   if (YT.on) { if (!YT.ready) showMsg(YT.blocked ? 'SOUNDCLOUD IS BLOCKING THIS CONNECTION FOR NOW - TRY AGAIN LATER' : W().up + ' IS STILL STARTING - ONE MOMENT', 2500); return YT.ready; }
+  if (typeof spfOn === 'function' && spfOn()) {
+    if (!S.deviceId) { showMsg('PLAYER STILL STARTING - TRY AGAIN IN A SECOND', 2500); return false; }
+    return true;
+  }
   if (!LS.get('token')) { showMsg('CONNECT SPOTIFY FIRST', 2000); showWin('lib', true); return false; }
   if (!S.deviceId) { showMsg('PLAYER STILL STARTING - TRY AGAIN IN A SECOND', 2500); return false; }
   if (!S.activated) { S.activated = true; S.player.activateElement?.(); }
@@ -273,6 +292,7 @@ function ready() {
 }
 async function playBody(body) {
   if (!ready()) return;
+  if (typeof spfOn === 'function' && spfOn()) return spfPlayBody(body);
   try { await api(`/me/player/play?device_id=${S.deviceId}`, { method: 'PUT', body }); S.stopped = false; }
   catch (e) { showMsg('ERROR: ' + e.message.toUpperCase(), 3500); libStatus('Could not play: ' + e.message); }
 }
@@ -281,14 +301,16 @@ async function playBody(body) {
 const sameTrack = (x, t) => !!(x && t && (x.uri === t.uri || (x.id && x.id === t.id) || (t.linked_from?.uri && x.uri === t.linked_from.uri)));
 function plIndexOfCurrent() {
   if (!S.track) return -1;
-  // YouTube Music: a song from your queue doesn't move the playlist, even if it's in it too
-  if (YT.on && YT.queuedId && S.track.id === YT.queuedId) return -1;
+  // YouTube Music / Spotify Free / Local player: a song from your queue doesn't move the playlist, even if it's in it too
+  if ((YT.on && YT.queuedId && S.track.id === YT.queuedId) || (typeof SPF !== 'undefined' && SPF.queuedId && S.track.id === SPF.queuedId) || (typeof LF_AUDIO !== 'undefined' && LF_AUDIO.queuedId && S.track.id === LF_AUDIO.queuedId)) return -1;
   if (sameTrack(S.now[S.plCur], S.track)) return S.plCur;
   return (S.plCur = S.now.findIndex(x => sameTrack(x, S.track)));
 }
 function playIndex(i) {
   console.log('[play] index', i, new Error().stack.split(String.fromCharCode(10)).slice(2, 4).join(' | '));
   const t = S.now[i]; if (!t) return;
+  if (typeof spfOn === 'function' && spfOn()) return spfPlayIndex(i);
+  if (typeof locOn === 'function' && locOn()) return lfPlayIndex(i);
   // a mixed playlist: a song from the other service is played there (Soranix switches over)
   if (svcOfRow(t) !== curRow()) return mixHandoff(i);
   if (YT.on) return ytPlayIndex(i);
@@ -305,6 +327,7 @@ const T = {
     if (!ready()) return;
     if (S.track && S.paused) return S.player.resume();
     if (S.track && !S.paused) return S.player.seek(0);
+    if (S.cue && resumeCuePlay()) return;   // (Settings > Resume where you left off)
     // (from a stop: the first song of the service you're on, never a switch to another service)
     const sel = S.plSel.size ? Math.min(...S.plSel) : 0;
     const first = S.pl.findIndex((t, i) => i >= sel && svcOfRow(t) === curRow());
@@ -317,7 +340,7 @@ const T = {
   next() {
     console.log('[cmd] next', new Error().stack.split(String.fromCharCode(10)).slice(2, 4).join(' | '));
     if (!ready()) return;
-    if (YT.on) return S.player.nextTrack();   // YouTube Music: the queue first, then the playlist (ytm.js)
+    if (YT.on || (typeof spfOn === 'function' && spfOn())) return S.player.nextTrack();   // YouTube Music / Spotify Free: queue first, then playlist
     const i = plIndexOfCurrent();
     if (i < 0 || S.shuffle || S.repeat === 2) return S.player.nextTrack();
     if (i + 1 < S.now.length) return playIndex(i + 1);
@@ -330,18 +353,21 @@ const T = {
     if (i > 0 && !S.shuffle) return playIndex(i - 1);
     S.player.previousTrack();
   },
-  eject() { showWin('lib', !isShown('lib') || document.activeElement === $('#q')); if (isShown('lib') && S.me) $('#q').focus(); },
+  eject() {
+    if (typeof locOn === 'function' && locOn()) { showWin('lib', true); return lfAddFolder(); }
+    showWin('lib', !isShown('lib') || document.activeElement === $('#q')); if (isShown('lib') && S.me) $('#q').focus();
+  },
   async shuffle() {
     if (!ready()) return;
     const v = !S.shuffle;
-    if (YT.on) { S.shuffle = v; renderStatus(); return showMsg('SHUFFLE: ' + (v ? 'ON' : 'OFF')); }
+    if (YT.on || (typeof spfOn === 'function' && spfOn())) { S.shuffle = v; renderStatus(); return showMsg('SHUFFLE: ' + (v ? 'ON' : 'OFF')); }
     try { await api(`/me/player/shuffle?state=${v}&device_id=${S.deviceId}`, { method: 'PUT' }); S.shuffle = v; renderStatus(); showMsg('SHUFFLE: ' + (v ? 'ON' : 'OFF')); }
     catch (e) { showMsg('START A SONG FIRST, THEN TOGGLE SHUFFLE', 2500); }
   },
   async repeat() {
     if (!ready()) return;
     const next = (S.repeat + 1) % 3, name = ['off', 'context', 'track'][next];
-    if (YT.on) { S.repeat = next; renderStatus(); return showMsg('REPEAT: ' + ['OFF', 'ALL', 'ONE SONG'][next]); }
+    if (YT.on || (typeof spfOn === 'function' && spfOn())) { S.repeat = next; renderStatus(); return showMsg('REPEAT: ' + ['OFF', 'ALL', 'ONE SONG'][next]); }
     try { await api(`/me/player/repeat?state=${name}&device_id=${S.deviceId}`, { method: 'PUT' }); S.repeat = next; renderStatus(); showMsg('REPEAT: ' + ['OFF', 'ALL', 'ONE SONG'][next]); }
     catch (e) { showMsg('START A SONG FIRST, THEN TOGGLE REPEAT', 2500); }
   },
@@ -409,7 +435,8 @@ function setupMain() {
     S.seeking = false;
     if (S.track && S.player) { const ms = f * S.dur; S.player.seek(ms); S.pos = ms; S.ts = performance.now(); }
   });
-  $('#marquee').onclick = () => showWin('pl', true);
+  // the scrolling title: the playing song's details (right-click: the song menu)
+  $('#marquee').onclick = () => showSongInfo();
 }
 /* custom horizontal sliders (volume, balance, position bar) */
 const THUMB = { vol: [68, 14], bal: [30, 14], seek: [248, 29], mvol: [52, 0], mseek: [269, 0] };
@@ -475,8 +502,11 @@ function renderStatus() {
   $('#tog-rep').classList.toggle('on', S.repeat > 0);
   $('#tog-rep b').textContent = S.repeat === 2 ? '1' : '↻';
   const on = !!S.track && !S.stopped;
-  setPx($('#kbps'), on ? '256' : '');
-  setPx($('#khz'), on ? '44' : '');
+  const fallbackKbps = (!YT.on && !(typeof spfOn === 'function' && spfOn())) ? (S.me?.product === 'free' ? 128 : 256) : 0;
+  const fallbackKhz = AUD.ctx?.sampleRate ? Math.round(AUD.ctx.sampleRate / 1000) : 44;
+  const kbps = S.kbps || fallbackKbps, khz = S.khz || fallbackKhz;
+  setPx($('#kbps'), on && kbps ? String(Math.round(kbps)) : '');
+  setPx($('#khz'), on && khz ? String(Math.round(khz)) : '');
   $('#ind-stereo').classList.toggle('on', on);
   if (S.track) {
     const idx = S.now.findIndex(x => x.uri === S.track.uri || x.id === S.track.id);
@@ -568,14 +598,26 @@ function drawMarquee(now) {
   if (now - S.marqT > 140) { S.marqT = now; S.marqX = (S.marqX + 2) % half; span.style.transform = `translateX(${-S.marqX}px)`; }
 }
 let lastFrame = 0;
+/* nobody can see Soranix (minimized, in the tray): nothing is drawn. The desktop app says so
+   (the browser doesn't: background throttling is off so playback keeps going). */
+S.layerHidden = false;
+const unseen = () => document.visibilityState === 'hidden' || S.layerHidden;
+window.desktop?.onLayerShown?.(v => { S.layerHidden = !v; if (v) { lastTimeKey = ''; visIdle = false; VZ.idle = false; } });
+/* While nothing moves (paused or stopped, the visualizer settled, no Visualizer window), and
+   while nobody can see Soranix, the next look comes from a light timer instead of every screen
+   refresh, so Chromium's drawing (and the graphics process) can rest. Playing is unchanged. */
+const frameCalm = () => unseen() || (!(S.track && !S.paused && !S.stopped) && visIdle && !isShown('vz') && !S.seeking);
 function frame(now) {
-  requestAnimationFrame(frame);
-  if (document.visibilityState === 'hidden') return;          // minimized: draw nothing
+  if (frameCalm()) setTimeout(() => frame(performance.now()), unseen() ? 250 : 70);
+  else requestAnimationFrame(frame);
+  if (unseen()) return;                                       // minimized / in the tray: draw nothing
   if (now - lastFrame < 1000 / 30 - 2) return;                // ~30 frames a second is plenty
   lastFrame = now;
   drawTime(); drawVis(); drawMarquee(now); lyricsTick();
+  if (isShown('vz')) vzDraw();
   if (MINI.on) drawMini(now);
   if (VL.on || VL.cur !== -2) visLyricsTick();
+  if (typeof chatTick === 'function') chatTick();
   const sk = $('#seek');
   const empty = !S.track || !S.dur; if (sk.classList.contains('empty') !== empty) sk.classList.toggle('empty', empty);
   if (!S.seeking) placeH(sk, S.dur ? curPos() / S.dur : 0);
@@ -668,8 +710,8 @@ function mixTreeNodes() {
   return [['grp', 'Mixed playlists' + (MIX.lists.length ? ` (${MIX.lists.length})` : '')],
     ...MIX.lists.map(l => ['mix:' + l.id, l.name, 1]), ['mixnew', '+ New mixed playlist', 1]];
 }
-async function mixNew(tracks = []) {
-  const name = await winPrompt('Name for the new mixed playlist:', 'My mix', { title: 'NEW MIXED PLAYLIST', ok: 'Create' });
+async function mixNew(tracks = [], suggest = 'My mix') {
+  const name = await winPrompt('Name for the new mixed playlist:', suggest, { title: 'NEW MIXED PLAYLIST', ok: 'Create' });
   if (!name) return null;
   const l = { id: Date.now().toString(36), name, songs: tracks.filter(t => t?.type === 'track').map(mixSong) };
   MIX.lists.push(l); mixSave(); renderTree();
@@ -689,7 +731,7 @@ function mixMenu(tracks) {
 }
 function mixOpen(id, push = true) {
   const l = mixById(id); if (!l) return;
-  const n = { sp: 0, yt: 0, sc: 0 }; l.songs.forEach(s => n[svcOfRow(s)]++);
+  const n = { sp: 0, yt: 0, sc: 0, nd: 0 }; l.songs.forEach(s => n[svcOfRow(s)]++);
   setView({ node: 'mix:' + id, mixId: id, kind: 'track', title: l.name, rows: l.songs.map(s => ({ ...s, mix: true })),
     sub: `${songs(l.songs.length)}: ${n.sp} on Spotify (green), ${n.yt} on YouTube Music (red), ${n.sc} on SoundCloud (orange)`,
     empty: 'Empty. Right-click any song > Add to mixed playlist.',
@@ -774,9 +816,9 @@ function toggleMyLists(on = !isShown('mx')) {
 function renderMyLists() {
   const box = $('#mx-lists'); if (!box) return;
   box.innerHTML = MIX.lists.length ? MIX.lists.map(l => {
-    const n = { sp: 0, yt: 0, sc: 0 }; l.songs.forEach(s => n[svcOfRow(s)]++);
+    const n = { sp: 0, yt: 0, sc: 0, lf: 0, nd: 0 }; l.songs.forEach(s => n[svcOfRow(s)]++);
     return `<div class="mx-list${l.id === MXV.sel ? ' sel' : ''}" data-id="${esc(l.id)}" title="${esc(l.name)}">` +
-      `<span class="n">${esc(l.name)}</span><span class="c"><b class="svc-sp" title="Spotify songs">${n.sp}</b> <b class="svc-yt" title="YouTube Music songs">${n.yt}</b> <b class="svc-sc" title="SoundCloud songs">${n.sc}</b></span></div>`;
+      `<span class="n">${esc(l.name)}</span><span class="c"><b class="svc-sp" title="Spotify songs">${n.sp}</b> <b class="svc-yt" title="YouTube Music songs">${n.yt}</b> <b class="svc-sc" title="SoundCloud songs">${n.sc}</b> <b class="svc-lf" title="Local songs">${n.lf}</b>${n.nd ? ` <b class="svc-nd" title="Navidrome songs">${n.nd}</b>` : ''}</span></div>`;
   }).join('') : '<div class="mx-empty">No lists yet.<br>Press New, or Save playlist window.</div>';
   const l = mixById(MXV.sel);
   $('#mx-head').textContent = l ? `${l.name}  \u00B7  ${songs(l.songs.length)}` : '';
@@ -785,6 +827,9 @@ function renderMyLists() {
     : l.songs.map((s, i) => `<div class="mx-song svc-${svcOfRow(s)}${i === MXV.song ? ' sel' : ''}" data-i="${i}" title="${esc(s.artist)} - ${esc(s.name)}">` +
       `<span class="t">${i + 1}. ${esc(s.artist)} - ${esc(s.name)}</span><span class="d">${fmt(s.dur)}</span></div>`).join('');
   for (const id of ['mx-play', 'mx-add', 'mx-ren', 'mx-del']) $('#' + id).disabled = !l;
+  const hasRemote = !!l?.songs.some(s => svcOfRow(s) !== 'lf');
+  if ($('#mx-dlico')) { $('#mx-dlico').disabled = !hasRemote; $('#mx-dlico').style.display = l && !hasRemote && l.songs.length ? 'none' : ''; }
+  if ($('#mx-dl')) $('#mx-dl').disabled = !hasRemote;
   $('#mx-save').disabled = !S.pl.length;
 }
 function mixToPlaylist(l, play, from = 0) {
@@ -826,6 +871,9 @@ function setupMyLists() {
   });
   // drag songs from the library (table rows, Discover covers) onto a list, its songs or the playlist window
   const pickDrag = e => {
+    // (a song in Up Next or the Queue window)
+    const ur = e.target.closest('#upn-list .upn-row, #qu-list .upn-row');
+    if (ur) { const t = (ur.closest('#qu-list') ? QU.items : UPN.items)[+ur.dataset.i]; return t?.uri && !t.episode ? [{ type: 'track', ...t }] : null; }
     const tr = e.target.closest('#grid tbody tr[data-i]'), card = e.target.closest('#cards .ytcard');
     const i = +(tr || card)?.dataset.i; if (Number.isNaN(i)) return null;
     const v = L.view; if (!v) return null;
@@ -844,6 +892,32 @@ function setupMyLists() {
     el.addEventListener('dragleave', () => el.classList.remove('drop-on'));
     el.addEventListener('drop', e => { if (!DRAG) return; e.preventDefault(); el.classList.remove('drop-on'); const t = DRAG; DRAG = null; onDrop(t, e); });
   };
+  // a song dropped on one of your own playlists in the library list goes there (Spotify: one
+  // request); a song from another service is refused
+  const treePl = e => {
+    const n = e.target.closest('#tree .node[data-id^="pl:"], #tree .node[data-id^="ytpl:"]'); if (!n) return null;
+    const id = n.dataset.id;
+    if (id.startsWith('pl:')) { const p = plById(id.slice(3)); return p && S.me && (p.ownerId === S.me.id || p.collab) ? { n, p, svc: 'sp' } : null; }
+    const p = YT.on && YT.signedIn && YT.playlists.find(x => 'ytpl:' + x.id === id);
+    return p && (!W().edit || p.own) ? { n, p, svc: W().row } : null;
+  };
+  const tree = $('#tree');
+  const treeOff = () => $$('#tree .drop-on').forEach(x => x.classList.toggle('drop-on', false));
+  tree.addEventListener('dragover', e => {
+    treeOff();
+    const hit = DRAG && treePl(e); if (!hit) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; hit.n.classList.add('drop-on');
+  });
+  tree.addEventListener('dragleave', e => { if (!tree.contains(e.relatedTarget)) treeOff(); });
+  tree.addEventListener('drop', e => {
+    const hit = DRAG && treePl(e); if (!hit) return;
+    e.preventDefault(); treeOff();
+    const t = DRAG; DRAG = null;
+    const ok = t.filter(x => svcOfRow(x) === hit.svc);
+    const name = { sp: 'SPOTIFY', yt: 'YOUTUBE MUSIC', sc: 'SOUNDCLOUD' };
+    if (!ok.length) return showMsg('THAT SONG IS FROM ' + name[svcOfRow(t[0])] + ': IT CAN ONLY GO IN A ' + name[svcOfRow(t[0])] + ' PLAYLIST', 3500);
+    if (hit.svc === 'sp') addToPlaylist(ok, hit.p); else webAddToPlaylist(ok, hit.p);
+  });
   dropZone($('#pllist'), t => { const n = plAdd(t, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO THE PLAYLIST WINDOW`, 1800); });
   dropZone(songsBox, async t => { let l = mixById(MXV.sel); if (!l) { l = await mixNew(t); if (l) { MXV.sel = l.id; renderMyLists(); } return; } mixAdd(l, t); renderMyLists(); });
   dropZone($('#mx-lists'), (t, e) => { const it = e.target.closest('.mx-list'); const l = it ? mixById(it.dataset.id) : mixById(MXV.sel); if (l) { mixAdd(l, t); MXV.sel = l.id; renderMyLists(); } });
@@ -1021,9 +1095,10 @@ function syncPlaylists(first = false, full = false) {
 const CHIPS = [['playlists', 'Playlists'], ['podcasts', 'Podcasts'], ['albums', 'Albums'], ['artists', 'Artists']];
 const LIBX = { filter: null, albums: null, artists: null, shows: null, err: {} };
 function renderTreeHead() {
+  if (typeof locOn === 'function' && locOn()) return lfTreeHead();
   if (YT.on) return ytTreeHead();
   $('#treehead').innerHTML =
-    `<div class="th-top"><span class="th-title">Your Library</span>${thToggles()}` +
+    `<div class="th-top"><span class="th-title">${typeof spfOn === 'function' && spfOn() ? 'Spotify Free' : 'Spotify Premium'}</span>${thToggles()}` +
     `<button class="btn sm th-plus" id="th-refresh" title="Refresh your playlists from Spotify">\u27F3</button>` +
     `<button class="btn sm th-plus" id="th-new" title="Create playlist">+</button></div>` +
     `<div class="chips">${LIBX.filter ? `<button class="btn sm chip x" data-chip="" title="Show everything">×</button>` : ''}` +
@@ -1050,11 +1125,23 @@ function renderTreeHead() {
 const DC_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M20.32 4.37a19.8 19.8 0 0 0-4.89-1.52c-.21.38-.45.87-.61 1.25a18.3 18.3 0 0 0-5.49 0c-.16-.38-.4-.87-.62-1.25a19.7 19.7 0 0 0-4.88 1.52C.53 9.05-.32 13.58.1 18.06a19.9 19.9 0 0 0 6.07 3.06c.49-.67.93-1.38 1.3-2.12-.71-.27-1.4-.6-2.04-.98.17-.13.34-.26.5-.4 3.93 1.8 8.18 1.8 12.06 0 .16.14.33.27.5.4-.65.38-1.33.71-2.04.98.37.74.81 1.45 1.3 2.12a19.8 19.8 0 0 0 6.07-3.06c.5-5.18-.84-9.67-3.55-13.69zM8.02 15.33c-1.18 0-2.16-1.09-2.16-2.42s.96-2.42 2.16-2.42 2.18 1.1 2.16 2.42c0 1.33-.96 2.42-2.16 2.42zm7.98 0c-1.18 0-2.16-1.09-2.16-2.42s.95-2.42 2.16-2.42 2.18 1.1 2.16 2.42c0 1.33-.95 2.42-2.16 2.42z"/></svg>';
 function thToggles() {
   return `<button class="btn sm th-tog${isShown('eq') ? ' on' : ''}" id="tog-eq" title="Up Next (the play queue)"><i></i>UP</button>` +
-    `<button class="btn sm th-tog${DCA.on ? ' on' : ''}" id="tog-dc" title="Discord: show what you're listening to"><i></i>${DC_ICON}</button>`;
+    `<button class="btn sm th-tog${DCA.on ? ' on' : ''}" id="tog-dc" title="Discord: show what you're listening to"><i></i>${DC_ICON}</button>` +
+    // Spotify only: the crown switches Spotify Premium (lit) and Spotify Free
+    (YT.on || !window.desktop?.spw ? '' : `<button class="btn sm th-tog${spPremium() ? ' on' : ''}" id="tog-sp" title="${spPremium() ? 'Spotify Premium: click for Spotify Free (no Premium needed)' : 'Spotify Free: click for Spotify Premium'}"><i></i>${CROWN_ICON}</button>`);
 }
+const spPremium = () => !(typeof spfOn === 'function' && spfOn());
+const CROWN_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M2 7l5 4 5-7 5 7 5-4-2 11H4L2 7zm2 13h16v2H4v-2z"/></svg>';
 function thTogglesWire() {
   $('#tog-eq').onclick = () => showWin('eq', !isShown('eq'));
   $('#tog-dc').onclick = () => toggleDiscord();
+  if ($('#tog-sp')) $('#tog-sp').onclick = async () => {
+    const free = spPremium();   // (Premium now: going to Free)
+    const r = await winDialog({ title: 'SPOTIFY', ok: 'Switch',
+      message: free ? 'Switch to Spotify Free? No Premium needed: the sound comes from YouTube Music.'
+                    : 'Switch to Spotify Premium? It plays through your Spotify Client ID.',
+      note: 'Soranix restarts its player, and you may need to sign in again.' });
+    if (r) setSpotifyFreeMode(free);
+  };
 }
 const LIBKEY = { albums: 'albums', artists: 'artists', podcasts: 'shows' };
 async function setFilter(f) {
@@ -1115,6 +1202,7 @@ function filteredNodes() {
   return null;
 }
 function renderTree() {
+  if (typeof locOn === 'function' && locOn()) return lfRenderTree();
   if (YT.on) return ytRenderTree();
   const nodes = filteredNodes() || [
     ['grp', 'Find music'], ['search', 'Search Spotify'], ['discover', 'Discover new music'], ['pdiscover', 'Discover podcasts'],
@@ -1150,9 +1238,12 @@ function renderView() {
   $('#viewhead').innerHTML = (v.img ? `<img src="${esc(v.img)}" alt="">` : '') +
     `<div>${esc(v.title || '')}${v.sub ? `<div class="sub">${esc(v.sub)}</div>` : ''}</div>` +
     (v.actions || []).map((a, i) => `<button class="btn sm" data-a="${i}">${esc(a[0])}</button>`).join('') +
+    // download every song of this list into a folder named after it (import-dl.js; hidden for local-only lists)
+    (window.desktop?.dl && !(typeof locOn === 'function' && locOn()) && v.kind !== 'cards' && v.rows?.some(r => r?.type === 'track' && svcOfRow(r) !== 'lf') ? `<button class="np-dl lib-dl" id="lib-dl" title="Download all the songs in this list into a folder named after it">&#x2913;</button>` : '') +
     `<button class="btn sm yellow lyr-btn" id="lyr-open" title="Cover art and lyrics for the playing song">Now Playing</button>`;
   $$('#viewhead button[data-a]').forEach(b => b.onclick = () => v.actions[+b.dataset.a][1]());
   $('#lyr-open').onclick = () => toggleLyrics();
+  if ($('#lib-dl')) $('#lib-dl').onclick = () => downloadView();
   // a grid of covers instead of the table (YouTube Music's Discover)
   const cardsMode = v.kind === 'cards';
   if (!cardsMode) $('#lib-newmix').style.display = 'none';
@@ -1169,7 +1260,12 @@ function renderView() {
           `<div class="art">${r.imgLarge || r.img ? `<img src="${esc(r.imgLarge || r.img)}" alt="" loading="lazy">` : ''}</div>` +
           `<div class="t">${esc(r.name)}</div><div class="s">${esc(sub)}</div></div>`;
       }).join('');
-    cards.onclick = e => { const c = e.target.closest('.ytcard'); if (c) (YT.on ? ytCardClick : activateRow)(+c.dataset.i); };
+    cards.onclick = e => {
+      const c = e.target.closest('.ytcard'); if (!c) return;
+      const idx = +c.dataset.i;
+      if (v.onCard && v.rows[idx]) return v.onCard(v.rows[idx]);
+      (YT.on ? ytCardClick : activateRow)(idx);
+    };
     if (cards.dataset.tab !== String(v.tabKey) || cards.dataset.node !== v.node) cards.scrollTop = 0;   // (More keeps your place)
     cards.dataset.tab = String(v.tabKey); cards.dataset.node = v.node;
     $('#lib-more').disabled = !v.canMore?.();
@@ -1192,7 +1288,7 @@ function renderView() {
       // each song's cover next to its number (the address comes with the list: no extra requests)
       (cls === 'num' && r.img && rowArt() ? `<img class="rowart" src="${esc(r.img)}" alt="" loading="lazy">` : '') +
       `${esc(f(r, i))}</td>`).join('') + '</tr>').join('');
-  $('#lib-more').disabled = !v.next;
+  $('#lib-more').disabled = v.canMore ? !v.canMore() : !v.next;   // (YouTube Music / SoundCloud search pages itself)
   $('#q').placeholder = listSearchable(v) ? `Search in ${v.title}...` : 'Search songs, artists, albums, playlists...';
   $('#b-search').textContent = listSearchable(v) ? 'Find' : 'Search';
   libStatus(v.loading ? '' : v.filter != null && v.filter !== ''
@@ -1246,6 +1342,7 @@ async function loadMore() {
 async function openNode(id) {
   if (id === 'mixnew') { const l = await mixNew(); if (l) mixOpen(l.id); return; }
   if (id.startsWith('mix:')) { L.node = id; renderTree(); return mixOpen(id.slice(4)); }
+  if (typeof locOn === 'function' && locOn()) return lfOpenNode(id);
   if (YT.on) return ytOpenNode(id);
   if (id === 'logout') { if (await winConfirm('Log out of Spotify in Soranix?', { title: 'LOG OUT', ok: 'Log out' })) logout('Logged out.'); return; }
   L.node = id; renderTree();
@@ -1320,7 +1417,7 @@ async function openPlaylist(p) {
 }
 async function openOwnPlaylist(p) {
   const node = 'pl:' + p.id;
-  const mapItem = (it, pos) => { const r = mapTrack(it.item || it.track, { ctx: p.uri }); if (r) r.pos = pos; return r; };
+  const mapItem = (it, pos) => { const r = mapTrack(it.item || it.track, { ctx: p.uri }); if (r) { r.pos = pos; if (it.uid) r.uid = it.uid; } return r; };
   const base = { node, kind: 'track', title: p.name, sub: 'by ' + (p.owner || 'someone else'), img: p.img, ctx: p.uri };
   const c = await DB.get(node);
   if (c && p.snapshot && c.snapshot === p.snapshot) {
@@ -1562,7 +1659,7 @@ async function tracksOf(r) {
     // saved copy still matches Spotify's version stamp: no requests needed
     const snap = plById(r.id)?.snapshot || r.snapshot, c = await DB.get('pl:' + r.id);
     if (c && snap && c.snapshot === snap && !c.next) return c.rows.slice();
-    url = `/playlists/${r.id}/items?limit=50`; map = (it, pos) => { const t = mapTrack(it.item || it.track, { ctx: r.uri }); if (t) t.pos = pos; return t; };
+    url = `/playlists/${r.id}/items?limit=50`; map = (it, pos) => { const t = mapTrack(it.item || it.track, { ctx: r.uri }); if (t) { t.pos = pos; if (it.uid) t.uid = it.uid; } return t; };
   }
   else if (r.type === 'playlist' && !(await spwReady())) { const e = await embedTracks(r); return e ? e.rows.slice() : []; }   // (someone else's: up to 100)
   else return [];
@@ -1600,15 +1697,16 @@ async function libSend(replace) {
 }
 
 /* ------------------------------------------------------------------ windows */
-const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz'];
+const WINS = ['main', 'eq', 'pl', 'lib', 'lyr', 'art', 'md', 'qu', 'mx', 'eqz', 'vz', 'chat'];
 let zTop = 10;
 const winEl = k => $(`.win[data-win="${k}"]`);
 const isShown = k => !winEl(k).classList.contains('hidden');
 function showWin(k, on) {
   winEl(k).classList.toggle('hidden', !on);
   if (k === 'md' && !on) mdFullscreen(null);
+  if (on && !(k === 'md' && MD.fullscreen)) bringOnScreen(winEl(k));
   const vis = LS.get('shown', { eq: false, pl: false, lib: true }); vis[k] = on; LS.set('shown', vis);
-  $('#tog-eq')?.classList.toggle('on', isShown('eq')); $('#tog-pl').classList.toggle('on', isShown('pl')); $('#tog-eqz').classList.toggle('on', isShown('eqz'));
+  $('#tog-eq')?.classList.toggle('on', isShown('eq')); $('#tog-pl').classList.toggle('on', isShown('pl')); $('#tog-eqz').classList.toggle('on', isShown('eqz')); $('#np-chat')?.classList.toggle('on', isShown('chat'));
   if (on) focusWin(winEl(k));
   reportPlayer();
 }
@@ -1655,11 +1753,29 @@ function keepVisible() {
   for (const k of WINS) {
     const el = winEl(k);
     if (k === 'md' && MD.fullscreen) continue;
-    if (el.classList.contains('hidden') || displayOf(el)) continue;
-    const d = primaryDisplay();
-    el.style.left = d.x + 24 + n * 24 + 'px'; el.style.top = d.y + 24 + n * 24 + 'px'; n++;
+    if (el.classList.contains('hidden') || titleOnScreen(el)) continue;
+    centreOnScreen(el); n++;
   }
   if (n) savePos();
+}
+/* Is the window's whole title bar on one monitor? (A window can hang off a screen's edge,
+   but never so far you can't grab it, and never across the gap between two screens.) */
+function titleOnScreen(el) {
+  const r = { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: Math.min(el.offsetHeight, 14) };
+  return displays().some(d => inside(r, d));
+}
+/* Put a window in the middle of the player's monitor (the main monitor if the player is lost),
+   never in the middle of the whole desktop, which spans every monitor. */
+function centreOnScreen(el) {
+  const main = winEl('main');
+  const d = (el !== main && titleOnScreen(main) && displayOf(main)) || primaryDisplay();
+  el.style.left = Math.round(d.x + Math.max(0, (d.w - el.offsetWidth) / 2)) + 'px';
+  el.style.top = Math.round(d.y + Math.max(0, (d.h - el.offsetHeight) / 2)) + 'px';
+}
+/* A window being opened that would land off-screen or between monitors: centre it instead. */
+function bringOnScreen(el) {
+  if (titleOnScreen(el)) return;
+  centreOnScreen(el); savePos();
 }
 function layoutDefault() {
   const m = winEl('main'), e = winEl('eq'), p = winEl('pl'), l = winEl('lib');
@@ -1683,8 +1799,8 @@ function reportPlayer(dragging = false) {
   window.desktop.playerRect({ x: L, y: T, w: R - L, h: B - T, dragging });
 }
 /* Desktop app: tell the shell which parts of the screen Soranix actually covers (its visible
-   windows, open menus, or everything while a dialog is up), so the see-through layer is shaped
-   like the windows and screenshot tools / window pickers see what's behind everywhere else. */
+   windows, open menus and pop-ups), so the see-through layer is shaped like the windows and
+   screenshot tools / window pickers see what's behind everywhere else. */
 let lastShape = '';
 function reportShape() {
   if (!window.desktop?.layerShape) return;
@@ -1699,8 +1815,6 @@ function reportShape() {
   if (full) {
     rects = full.displayIds.map(id => displays().find(d => d.id === id)).filter(Boolean).map(displayBounds);
     rects.push(...popupRects().map(rectOfElement));
-  } else if ($('.dlg-back:not(.dlg-float)')) {
-    rects = [{ x: 0, y: 0, width: innerWidth, height: innerHeight }];
   } else {
     rects = [...$$('.win:not(.hidden)'), ...popupRects()].map(rectOfElement);
   }
@@ -1709,7 +1823,7 @@ function reportShape() {
   if (key !== lastShape) { lastShape = key; window.desktop.layerShape(rects, !!full); }
 }
 // cheap check a few times a second (windows move, menus open, dialogs appear, sizes change)
-if (window.desktop) setInterval(reportShape, 150);
+if (window.desktop) setInterval(() => { if (!S.layerHidden) reportShape(); }, 150);
 function savePos() {
   LS.set('pos', Object.fromEntries(WINS.map(k => {
     const el = winEl(k), saved = k === 'md' && MD.fullscreen?.saved;
@@ -1795,7 +1909,7 @@ function setupWindows() {
       else if (act === 'minimize') { if (window.desktop) window.desktop.minimize(); else w.classList.toggle('shaded'); }
       else if (act === 'close') {
         if (k !== 'main') showWin(k, false);
-        else if (window.desktop) window.desktop.quit(); // closing the main window quits, like a classic player
+        else if (window.desktop) (window.desktop.close || window.desktop.quit)(); // to the tray (Settings > Close to tray), or quit
         else ['eq', 'pl', 'lib'].forEach(x => showWin(x, false));
       }
     }));
@@ -1813,7 +1927,7 @@ function closeMenus(depth = 0) {
   if (!MENU) return;
   MENU.stack.splice(depth).forEach(m => m.el.remove());
   if (!depth) MENU = null;
-  if (MD.fullscreen) reportShape();
+  reportShape();
 }
 function openMenu(e, items) {
   e.stopPropagation?.(); e.preventDefault?.();
@@ -1832,8 +1946,11 @@ function showMenuLevel(items, x, y, depth, parentRect) {
     `<span class="ky">${esc(it.key || '')}</span><span class="ar">${it.sub ? '▶' : ''}</span></div>`).join('');
   $('#desktop').appendChild(el);
   el.style.display = 'block';
-  const W = el.offsetWidth, H = el.offsetHeight;
   const area = mdMenuBounds(parentRect?.left ?? x, parentRect?.top ?? y);
+  // taller than the screen (a long list of playlists): it scrolls by itself while the mouse is
+  // near its top or bottom edge (the arrows), and with the mouse wheel
+  if (el.offsetHeight > area.height - 4) menuScroller(el, depth, area.height - 4);
+  const W = el.offsetWidth, H = el.offsetHeight;
   if (parentRect) {
     x = parentRect.right - 3; y = parentRect.top - 3;
     if (x + W > area.x + area.width) x = parentRect.left - W + 3;
@@ -1841,7 +1958,7 @@ function showMenuLevel(items, x, y, depth, parentRect) {
   el.style.left = Math.max(area.x + 2, Math.min(x, area.x + area.width - W - 2)) + 'px';
   el.style.top = Math.max(area.y + 2, Math.min(y, area.y + area.height - H - 2)) + 'px';
   MENU.stack[depth] = { el, items };
-  if (MD.fullscreen) reportShape();
+  reportShape();
   let hoverTimer = 0;
   el.addEventListener('mouseover', ev => {
     const d = ev.target.closest('.mi'); if (!d) return;
@@ -1861,6 +1978,36 @@ function showMenuLevel(items, x, y, depth, parentRect) {
     if (it.sub) { closeMenus(depth + 1); MENU.stack.length = depth + 1; openSub(it, d, depth); return; }
     closeMenus(); it.fn?.();
   });
+}
+function menuScroller(el, depth, maxH) {
+  el.classList.add('scrolls');
+  el.style.maxHeight = maxH + 'px';
+  el.insertAdjacentHTML('afterbegin', '<div class="ms up">▲</div>');
+  el.insertAdjacentHTML('beforeend', '<div class="ms dn">▼</div>');
+  const ZONE = 40, FAST = 14; // px from the edge where it starts scrolling, px per frame at the edge
+  let speed = 0, raf = 0;
+  const arrows = () => {
+    $('.ms.up', el).classList.toggle('off', el.scrollTop <= 0);
+    $('.ms.dn', el).classList.toggle('off', el.scrollTop >= el.scrollHeight - el.clientHeight - 1);
+  };
+  const moved = () => { arrows(); if (MENU && MENU.stack.length > depth + 1) { closeMenus(depth + 1); MENU.stack.length = depth + 1; } };
+  const step = () => {
+    raf = 0;
+    if (!speed || !el.isConnected) return;
+    const before = el.scrollTop;
+    el.scrollTop += speed;
+    if (el.scrollTop !== before) moved();
+    raf = requestAnimationFrame(step);
+  };
+  el.addEventListener('mousemove', e => {
+    const r = el.getBoundingClientRect(), y = e.clientY - r.top;
+    // faster the closer to the edge
+    speed = y < ZONE ? -Math.ceil(FAST * (ZONE - y) / ZONE) : y > r.height - ZONE ? Math.ceil(FAST * (y - (r.height - ZONE)) / ZONE) : 0;
+    if (speed && !raf) raf = requestAnimationFrame(step);
+  });
+  el.addEventListener('mouseleave', () => { speed = 0; });
+  el.addEventListener('wheel', e => { e.preventDefault(); el.scrollTop += e.deltaY; moved(); }, { passive: false });
+  arrows();
 }
 async function openSub(it, d, depth) {
   let sub = typeof it.sub === 'function' ? await it.sub() : it.sub;
@@ -1898,8 +2045,8 @@ function addToQueue(tracks) {
   return act('Add to queue', async () => {
     if (!ready()) return;
     for (const t of tracks) {
-      // YouTube Music mode: Soranix plays the queue itself (see ytm.js), Spotify isn't asked
-      if (!YT.on) await api(`/me/player/queue?uri=${encodeURIComponent(t.uri)}&device_id=${S.deviceId}`, { method: 'POST' });
+      // YouTube Music / Spotify Free: Soranix plays the queue itself, Spotify isn't asked
+      if (!YT.on && !(typeof spfOn === 'function' && spfOn())) await api(`/me/player/queue?uri=${encodeURIComponent(t.uri)}&device_id=${S.deviceId}`, { method: 'POST' });
       QU.items.push({ type: 'track', uri: t.uri, id: t.id, name: t.name, artist: t.artist, album: t.album, albumId: t.albumId, artists: t.artists, dur: t.dur, img: t.img || t.imgMid, imgLarge: t.imgLarge, mvt: t.mvt, added: Date.now() });
     }
     saveQueue(); renderQueue();
@@ -1928,10 +2075,12 @@ async function newPlaylistWith(tracks) {
 async function removeFromSpotifyPlaylist(tracks, p) {
   if (!await winConfirm(`Remove ${songs(tracks.length)} from "${p.name}" on Spotify?`, { title: 'REMOVE SONGS', ok: 'Remove', danger: true })) return;
   return act('Remove from playlist', async () => {
-    await chunked(tracks.map(t => ({ uri: t.uri })), 100, items => api(`/playlists/${p.id}/items`, { method: 'DELETE', body: { items }, bulk: tracks.length > 100 }));
+    const free = typeof spfOn === 'function' && spfOn();
+    await chunked(tracks.map(t => (free && t.uid ? { uri: t.uri, uid: t.uid } : { uri: t.uri })), 100, items => api(`/playlists/${p.id}/items`, { method: 'DELETE', body: { items }, bulk: tracks.length > 100 }));
     DB.del('pl:' + p.id);
-    const gone = new Set(tracks.map(t => t.uri));
-    if (L.view?.node === 'pl:' + p.id) { L.view.rows = L.view.rows.filter(r => !gone.has(r.uri)); L.sel.clear(); renderView(); }
+    const goneUid = new Set(tracks.map(t => t.uid).filter(Boolean));
+    const goneUri = new Set(tracks.filter(t => !t.uid).map(t => t.uri));
+    if (L.view?.node === 'pl:' + p.id) { L.view.rows = L.view.rows.filter(r => !(r.uid && goneUid.size ? goneUid.has(r.uid) : goneUri.has(r.uri) || goneUid.has(r.uid))); L.sel.clear(); renderView(); }
     showMsg('REMOVED FROM ' + p.name.toUpperCase(), 2000);
   });
 }
@@ -1950,6 +2099,10 @@ function setLiked(tracks, like) {
     if (tracks.some(t => /^spotify:show:/.test(t.uri))) { DB.del('lib:shows'); LIBX.shows = null; }
     showMsg(like ? 'SAVED TO LIKED SONGS' : 'REMOVED FROM LIKED SONGS', 2000);
     if (!like && L.view?.node === 'liked') { const gone = new Set(tracks.map(t => t.uri)); L.view.rows = L.view.rows.filter(r => !gone.has(r.uri)); L.sel.clear(); renderView(); }
+    if (like && L.view?.node === 'liked') {
+      const add = tracks.filter(t => t.type === 'track' && !L.view.rows.some(r => r.uri === t.uri)).map(t => ({ ...t }));
+      if (add.length) { L.view.rows = [...add, ...L.view.rows]; renderView(); }
+    }
   });
 }
 async function isLiked(uris) {
@@ -2011,6 +2164,7 @@ async function songMenu(e, tracks, src) {
     { label: 'Add to queue', key: 'Q', fn: () => addToQueue(tracks) },
     src.from !== 'pl' && { label: 'Add to Soranix playlist', key: 'E', fn: () => { const n = plAdd(tracks, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO PLAYLIST`); } },
     { label: 'Add to My playlists', key: 'M', sub: () => mixMenu(tracks) },
+    one && svcOfRow(one) === 'lf' && { label: 'Show in folder', fn: () => window.desktop?.lf?.('show-in-folder', one.id), _svc: true },
     src.from === 'lib' && L.view?.mixId && { label: 'Remove from this mixed playlist', key: 'Del', fn: () => mixRemove(mixById(L.view.mixId), tracks) },
     src.from === 'lib' && L.view?.mixId && one && { label: 'Move up', fn: () => mixMove(mixById(L.view.mixId), one, -1) },
     src.from === 'lib' && L.view?.mixId && one && { label: 'Move down', fn: () => mixMove(mixById(L.view.mixId), one, 1) },
@@ -2038,6 +2192,8 @@ async function songMenu(e, tracks, src) {
       one && svcOfRow(one) === 'sp' && { label: 'Copy Spotify URI', fn: () => copyText(one.uri, 'URI') },
       { label: tracks.length > 1 ? 'Copy "Artist - Title" (all)' : 'Copy "Artist - Title"', fn: () => copyText(tracks.map(t => `${t.artist} - ${t.name}`).join('\n'), 'TITLE') },
     ].filter(Boolean) },
+    // save as audio files (import-dl.js; hidden when only local songs are selected)
+    window.desktop?.dl && tracks.some(t => svcOfRow(t) !== 'lf') && { label: tracks.length > 1 ? `Download ${songs(tracks.length)}...` : 'Download...', fn: () => downloadSongs(tracks.filter(t => svcOfRow(t) !== 'lf'), src.playlist?.name || (L.view?.mixId ? L.view.title : '')) },
   ].filter(Boolean);
   openMenu(pos, items);
   // open instantly, then flip the Like item once Spotify answers
@@ -2100,10 +2256,15 @@ function mainMenu(e) {
     ['Playlist window', () => showWin('pl', !isShown('pl'))],
     ['Up Next window', () => showWin('eq', !isShown('eq'))],
     ['Queue window', () => toggleQueueWin()],
+    ['Visualizer window', () => toggleVizWin()],
     ['Equalizer window   (Alt+G)', () => toggleEqWin()],
     ['Now Playing window', () => toggleLyrics()],
+    ...(YT.on && !(typeof locOn === 'function' && locOn()) ? [['Song comments', () => typeof toggleChatWin === 'function' && toggleChatWin()]] : []),
+    '-',
+    ['Open file(s)...', () => typeof lfOpenFiles === 'function' && lfOpenFiles()],
+    ['Add folder...', () => typeof lfAddFolder === 'function' && lfAddFolder()],
     // (also the library header's Discord button)
-    { label: 'Discord: show what I am listening to', check: !!DCA.on, fn: () => toggleDiscord() },
+    ...(!(typeof locOn === 'function' && locOn()) ? [{ label: 'Discord: show what I am listening to', check: !!DCA.on, fn: () => toggleDiscord() }] : []),
     '-',
     { label: 'Size', sub: () => {
       const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
@@ -2121,8 +2282,29 @@ function mainMenu(e) {
     { label: 'Settings   (Ctrl+P)', sub: settingsItems },
     '-',
     ['Time: elapsed / remaining', () => { S.remaining = !S.remaining; LS.set('remaining', S.remaining); }],
-    ['Log out of Spotify', () => openNode('logout')],
-    ['About Soranix', showAbout],
+    ...(!(typeof locOn === 'function' && locOn()) ? [['Log out of Spotify', () => openNode('logout')]] : []),
+    ['About Soranix', () => showAbout()],
+  ]);
+}
+
+/* The O on the player's side bar: Options, as the classic player had it (the service and account
+   settings in place of Preferences, then skins, the time, the window and the play order) */
+function setTimeMode(rem) { S.remaining = rem; LS.set('remaining', rem); showMsg(rem ? 'TIME: REMAINING' : 'TIME: ELAPSED', 1200); }
+function toggleDouble() { const dbl = isDouble(); setZoom(crispZoom(dbl ? 1 : 2)); showMsg(dbl ? 'DOUBLESIZE: OFF' : 'DOUBLESIZE: ON'); }
+function optionsMenu(e) {
+  const items = settingsItems();
+  openMenu(e, [
+    ...items.slice(0, items.indexOf('-')),
+    { label: 'Skins', sub: skinItems },
+    '-',
+    { label: 'Time elapsed   (Ctrl+T toggles)', check: !S.remaining, fn: () => setTimeMode(false) },
+    { label: 'Time remaining   (Ctrl+T toggles)', check: !!S.remaining, fn: () => setTimeMode(true) },
+    '-',
+    { label: 'Always on top', check: LS.get('onTop', false), disabled: !window.desktop?.setOnTop, fn: () => setOnTop(!LS.get('onTop', false)) },
+    { label: 'Double size   (Ctrl+D)', check: isDouble(), fn: toggleDouble },
+    '-',
+    { label: 'Repeat   (Ctrl+R)', check: S.repeat > 0, fn: () => T.repeat() },
+    { label: 'Shuffle   (Ctrl+S)', check: !!S.shuffle, fn: () => T.shuffle() },
   ]);
 }
 
@@ -2131,7 +2313,11 @@ function settingsItems() {
     { label: 'Music service: ' + (YT.on ? W().name : 'Spotify'), sub: serviceMenu },
     { label: 'Discord activity...', fn: discordSettings },
     { label: 'Last.fm' + (lfOn() ? ' (scrobbling)' : ''), sub: lastfmItems },
-    { label: 'Spotify web session' + (SPW.on ? (SPW.ok ? ' (fewer requests)' : '') : ': off'), disabled: !window.desktop?.spw || YT.on, sub: () => [
+    { label: 'Spotify mode: ' + (typeof spfOn === 'function' && spfOn() ? 'Free (YouTube Music audio)' : 'Premium (Client ID)'), disabled: !window.desktop?.spw || YT.on, sub: () => [
+      { label: 'Spotify Free (no Premium, no Client ID — sound from YouTube Music)', check: typeof spfOn === 'function' && spfOn(), fn: () => setSpotifyFreeMode(true) },
+      { label: 'Spotify Premium (your Client ID)', check: !(typeof spfOn === 'function' && spfOn()), fn: () => setSpotifyFreeMode(false) },
+    ] },
+    { label: 'Spotify web session' + (SPW.on ? (SPW.ok ? ' (fewer requests)' : '') : ': off'), disabled: !window.desktop?.spw || YT.on || (typeof spfOn === 'function' && spfOn()), sub: () => [
       { label: 'On: read playlists, artists, albums and search through Spotify\'s own web player (no Web API limits)', check: SPW.on, fn: () => setSpw(true) },
       { label: 'Off: Web API only', check: !SPW.on, fn: () => setSpw(false) },
       '-',
@@ -2139,13 +2325,18 @@ function settingsItems() {
     ] },
     { label: 'Hardware acceleration: ' + (!GPUS ? '?' : GPUS.active ? 'on' : 'off') + (GPUS && GPUS.next !== GPUS.active ? ' (changes at restart)' : ''), disabled: !window.desktop?.gpu, sub: gpuItems },
     '-',
-    { label: 'Minimize to tray (icon next to the clock)', check: !!TRAYS?.tray, disabled: !window.desktop?.tray, fn: () => setTray({ tray: !TRAYS?.tray }) },
-    { label: 'Open Soranix when Windows starts' + (TRAYS?.tray ? ' (waits in the tray)' : ''), check: !!TRAYS?.startup, disabled: !window.desktop?.tray, fn: () => setTray({ startup: !TRAYS?.startup }) },
+    { label: 'Close to tray (X keeps Soranix playing; right-click its icon to quit)', check: !!TRAYS?.tray, disabled: !window.desktop?.tray, fn: () => setTray({ tray: !TRAYS?.tray }) },
+    { label: 'Open Soranix when ' + OS_NAME + ' starts' + (TRAYS?.tray ? ' (waits in the tray)' : ''), check: !!TRAYS?.startup, disabled: !window.desktop?.tray, fn: () => setTray({ startup: !TRAYS?.startup }) },
     { label: 'Links (play Spotify, YouTube Music and SoundCloud links)', sub: linkItems },
     { label: 'Always on top', check: LS.get('onTop', false), disabled: !window.desktop?.setOnTop, fn: () => setOnTop(!LS.get('onTop', false)) },
+    { label: 'Song on the taskbar button (its name, and how far it has played)', check: LS.get('taskbarSong', false), disabled: !window.desktop?.taskbarSong, fn: () => setSongExtra('taskbarSong', !LS.get('taskbarSong', false), LS.get('taskbarSong', false) ? 'TASKBAR: PLAIN SORANIX' : 'TASKBAR: SONG AND PROGRESS') },
+    { label: 'Song popup (cover and name in the screen corner when the song changes)', check: LS.get('songPopup', false), disabled: !window.desktop?.songPopup, fn: () => setSongExtra('songPopup', !LS.get('songPopup', false), LS.get('songPopup', false) ? 'SONG POPUP: OFF' : 'SONG POPUP: ON') },
+    { label: 'Resume where you left off (Play picks up the last song at the same second)', check: LS.get('resume', false), fn: () => { const on = !LS.get('resume', false); LS.set('resume', on); if (!on) { LS.del('resumeAt'); S.cue = null; } else resumeTick(true); showMsg(on ? 'RESUME: ON' : 'RESUME: OFF', 2000); } },
+    { label: 'Sound output' + (LS.get('audioOut', '') ? ': ' + LS.get('audioOut', '') : ': system default'), disabled: !window.desktop?.audioOut, sub: audioOutItems },
     { label: `Global hotkeys (${keyName(GK.got.toggle) || 'Ctrl+Alt+Space'}, Ctrl+Alt+arrows), also in games`, check: LS.get('globalKeys', false), disabled: !window.desktop?.globalKeys, fn: () => setGlobalKeys(!LS.get('globalKeys', false)) },
     { label: 'Song covers in the library lists', check: rowArt(), fn: () => setRowArt(!rowArt()) },
     { label: 'Lyrics on the MilkDrop visualizer', check: VL.on, fn: () => setVisLyrics(!VL.on) },
+    ...(YT.on ? [{ label: 'Comments on the MilkDrop visualizer', check: typeof CHAT !== 'undefined' && CHAT.mdOn, fn: () => typeof setMdComments === 'function' && setMdComments(!CHAT.mdOn) }] : []),
     { label: 'Lower music while someone talks (Discord, TeamSpeak...)', disabled: !window.desktop?.setDuck, sub: () =>
       [['Off', 0], ['A little (50%)', 50], ['A lot (80%)', 80], ['Silent', 100]].map(([n, v]) => ({ label: n, check: LS.get('duck', 0) === v, fn: () => setDuck(v) })) },
     { label: 'After a searched song, play similar music', check: radioEnabled(), fn: () => { LS.set('songRadio', !radioEnabled()); showMsg(radioEnabled() ? 'SEARCHED SONGS: SIMILAR MUSIC PLAYS NEXT' : 'SEARCHED SONGS: THE OTHER RESULTS PLAY NEXT', 2500); } },
@@ -2166,6 +2357,8 @@ function settingsItems() {
 /* ------------------------------------------------------------------ keyboard */
 function setupKeys() {
   addEventListener('keydown', e => {
+    // Choose your music is up: no service yet, so the keys only press its buttons (Enter, Space)
+    if ($('.svc-dlg')) return;
     if (menuKey(e)) { e.preventDefault(); return; }
     const k = e.key.toLowerCase();
     const ctrl = e.ctrlKey && !e.metaKey;
@@ -2179,6 +2372,7 @@ function setupKeys() {
         arrowup: () => { setVol(S.vol + 5); showMsg('VOLUME: ' + S.vol + '%', 1000); },
         arrowdown: () => (e.shiftKey ? toggleMute() : (setVol(S.vol - 5), showMsg('VOLUME: ' + S.vol + '%', 1000))),
         s: () => T.shuffle(), r: () => T.repeat(),
+        t: () => setTimeMode(!S.remaining), d: () => toggleDouble(),
         n: () => { if (S.me) createPlaylist(); else showMsg('CONNECT SPOTIFY FIRST', 2000); },
         p: () => openSettingsMenu(),
         m: () => toggleMini(),
@@ -2197,6 +2391,8 @@ function setupKeys() {
     if (plFocused && k === 'a' && (e.ctrlKey || e.metaKey)) { S.plSel = new Set(S.pl.map((_, i) => i)); renderPL(false); e.preventDefault(); return; }
     if (plFocused && k === 'enter' && S.plSel.size) { playFromPl(Math.min(...S.plSel)); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // F in MilkDrop (its window in front, or fullscreen): the preset that shows is a favorite / not
+    if (k === 'f' && !e.shiftKey && MD.vis && isShown('md') && (MD.fullscreen || winEl('md').classList.contains('active'))) { mdFav(); e.preventDefault(); return; }
     const map = { z: T.prev, x: T.play, c: T.pause, v: T.stop, b: T.next, s: T.shuffle, r: T.repeat, l: T.eject };
     if (map[k]) { map[k](); e.preventDefault(); return; }
     if (k === 'arrowleft' || k === 'arrowright') {
@@ -2213,12 +2409,17 @@ function setupKeys() {
 /* The windows stay invisible until they're in their places and in the right colours. Until then
    Chromium keeps showing the previous picture, so restarting the player (switching between
    Spotify and YouTube Music) doesn't flash windows at their default spots for a moment. */
-function reveal() { document.documentElement.classList.add('ready'); }
+function reveal() {
+  const show = () => document.documentElement.classList.add('ready');
+  // a skin is being put on: wait for it (at most 2.5 s), so its windows don't flash unskinned
+  if (SKIN.ready) Promise.race([SKIN.ready, sleep(2500)]).then(show); else show();
+}
 setTimeout(reveal, 3000);   // whatever happens, never stay invisible
 async function boot() {
-  setupPixelText(); setupWindows(); setupMain(); setupUpNext(); setupPL(); setupLib(); setupKeys(); setupContextMenus(); setupLyrics(); setupNowPlaying(); setupPlaylistMenus(); setupArtistWindow(); setupMilkdrop(); setupQueueWin(); setupEq(); setupReorder(); setupMini(); setupMyLists();
+  setupPixelText(); setupWindows(); setupMain(); setupUpNext(); setupPL(); setupLib(); setupKeys(); setupContextMenus(); setupLyrics(); setupNowPlaying(); setupPlaylistMenus(); setupArtistWindow(); setupMilkdrop(); setupQueueWin(); setupVisualizer(); setupEq(); setupReorder(); setupMini(); setupMyLists();
   renderStatus();
   skinStart();   // the skin you wear (main menu > Skins): before Choose your music, so it wears it too
+  songExtrasStart();   // Settings > Song on the taskbar button / Song popup
   requestAnimationFrame(frame);
   const p = new URLSearchParams(location.search);
   // Spotify or YouTube Music (coming back from Spotify's login page: Spotify, of course)
@@ -2228,9 +2429,16 @@ async function boot() {
   setTimeout(S.svcChosenNow, 0);
   linkSetup();   // paste / drag / copied links, spotify: links
   if (svc === 'spotify') setTimeout(() => spwReady(), 4000);   // the Spotify web session starts in the background   // (YouTube Music / SoundCloud: once ytStart below has begun)
-  // (each start shows the windows after its first, instant part: red theme, library, account)
+  // (each start shows the windows after its first, instant part: theme, library, account)
+  if (svc === 'lf') {
+    window.desktop?.ytm?.('stop'); window.desktop?.sc?.('stop'); window.desktop?.spw?.('stop');
+    S._wantLf = true;
+    const started = typeof lfStart === 'function' ? lfStart() : Promise.resolve();
+    reveal(); return started;
+  }
   if (WEB[svc]) { const started = ytStart(svc); reveal(); return started; }
-  window.desktop?.ytm?.('stop'); window.desktop?.sc?.('stop');
+  if (!LS.get('spFree', false)) window.desktop?.ytm?.('stop');
+  window.desktop?.sc?.('stop');
   if (p.has('code') || p.has('error')) {
     reveal();
     history.replaceState(null, '', REDIRECT);
@@ -2238,7 +2446,7 @@ async function boot() {
     try { await exchangeCode(p.get('code'), p.get('state')); }
     catch (e) { showLogin(e.message); return; }
   }
-  if (LS.get('token')) { const connected = onConnected(); reveal(); await connected; } else { showLogin(); reveal(); }
+  if (LS.get('token') || LS.get('spFree', false)) { const connected = onConnected(); reveal(); await connected; } else { showLogin(); reveal(); }
 }
 
 /* ------------------------------------------------------------------ lyrics window
@@ -2308,6 +2516,37 @@ async function fetchLyrics(info) {
   list.sort((a, b) => (Math.abs(a.duration - sec) - Math.abs(b.duration - sec)) || (!!b.syncedLyrics - !!a.syncedLyrics));
   return list.find(x => Math.abs(x.duration - sec) < (info.video ? 60 : 8)) || null;
 }
+/* The lyrics for a song, for the lyrics window and MilkDrop alike: one lookup per song (a lookup
+   already running is shared, the answer is kept in LYR.cache). Lyrics you picked with Search come
+   first (kept on this PC after the first time, so a pick costs one request ever). A lookup that
+   fails (no connection) throws and isn't kept, so it can be asked again. */
+const LYR_PENDING = new Map();
+function lyrLookup(t, info) {
+  const key = t.uri;
+  if (LYR.cache.has(key)) return Promise.resolve(LYR.cache.get(key));
+  const smart = lyrSmartOn(), pk = key + (smart ? ' smart' : '');
+  if (LYR_PENDING.has(pk)) return LYR_PENDING.get(pk);
+  const p = (async () => {
+    const pick = LS.get('lyrPicks', {})[key];
+    if (pick) {
+      let j = (await DB.get('lyrpick:' + pick.id))?.v || null;
+      if (!j) {
+        j = await fetch('https://lrclib.net/api/get/' + pick.id).then(r => (r.ok ? r.json() : null)).catch(() => null);
+        if (j) DB.set('lyrpick:' + pick.id, { at: Date.now(), v: j });
+      }
+      if (j) { j = { ...j, picked: true }; LYR.cache.set(key, j); return j; }
+    }
+    // a song from your own files: its own lyrics (.lrc next to it, or in its tags) first
+    const loc = svcOfRow(t) === 'lf' && typeof lfLyrics === 'function' ? await lfLyrics(t) : null;
+    // (a Navidrome song: the server's own timed lyrics first)
+    const j = loc || await withNdLyrics(t, () => (smart ? smartLyrics(t, info) : YT.on && !(typeof locOn === 'function' && locOn()) ? ytLyrics(t, info) : fetchLyrics(info)));
+    // (Smart lyrics switched while this ran: its answer is for the other setting, not kept)
+    if (smart === lyrSmartOn()) LYR.cache.set(key, j);
+    return j;
+  })().finally(() => LYR_PENDING.delete(pk));
+  LYR_PENDING.set(pk, p);
+  return p;
+}
 async function lyricsForCurrent() {
   if (!isShown('lyr')) return;
   const t = S.track;
@@ -2321,32 +2560,18 @@ async function lyricsForCurrent() {
   lsnStop();
   const info = { name: t.name, artist: t.artists?.[0]?.name || '', album: t.album?.name || '', dur: S.dur || t.duration_ms || 0 };
   box.innerHTML = '<div class="lyr-msg">Looking for lyrics...</div>';
-  let j = LYR.cache.get(key);
-  if (j === undefined) {
-    // lyrics you picked with Search for this song come first
-    const pick = LS.get('lyrPicks', {})[key];
-    // (kept on this PC after the first time, so a pick costs one request ever)
-    if (pick) {
-      j = (await DB.get('lyrpick:' + pick.id))?.v || null;
-      if (!j) {
-        j = await fetch('https://lrclib.net/api/get/' + pick.id).then(r => (r.ok ? r.json() : null)).catch(() => null);
-        if (j) DB.set('lyrpick:' + pick.id, { at: Date.now(), v: j });
-      }
-    }
-    if (j) j.picked = true;
-  }
-  LYR.picked = !!j?.picked;
-  if (j === undefined || j === null && !LYR.cache.has(key)) {
-    try { j = lyrSmartOn() ? await smartLyrics(t, info) : YT.on ? await ytLyrics(t, info) : await fetchLyrics(info); LYR.cache.set(key, j); }
-    catch (e) { if (LYR.key === key) box.innerHTML = `<div class="lyr-msg">Could not reach the lyrics service.<br>${esc(e.message)}</div>`; LYR.key = null; return; }
-  }
+  let j;
+  try { j = await lyrLookup(t, info); }
+  catch (e) { if (LYR.key === key) { box.innerHTML = `<div class="lyr-msg">Could not reach the lyrics service.<br>${esc(e.message)}</div>`; LYR.key = null; } return; }
   if (LYR.key !== key) return;
+  LYR.picked = !!j?.picked;
   lyrUseOffset(key, j, info);
   // where these lyrics came from (YouTube Music mode tries lyrics timed to the exact song first)
   const smart = j?.smart ? ' (smart)' : '';
-  $('.lyr-src').textContent = j?.limusic ? 'lyrics: synced to this song' + smart : j?.picked ? 'lyrics: lrclib.net (your pick)' : j?.source === 'netease' ? 'lyrics: netease' + smart : j ? 'lyrics: lrclib.net' + smart : 'lyrics: none found';
+  $('.lyr-src').textContent = j?.limusic ? 'lyrics: synced to this song' + smart : j?.picked ? 'lyrics: lrclib.net (your pick)' : j?.source === 'netease' ? 'lyrics: netease' + smart : j?.source === 'navidrome' ? 'lyrics: your server' : j ? 'lyrics: lrclib.net' + smart : 'lyrics: none found';
   $('.lyr-src').title = j?.limusic ? 'Lyrics timed to this exact song on YouTube Music'
     : j?.picked ? 'From LRCLIB (lrclib.net), picked by you with Search'
+    : j?.source === 'navidrome' ? 'From your Navidrome server (lyrics in the song file or an .lrc file next to it)'
     : j?.smart ? `From ${j.smart.src || 'LRCLIB'}: "${j.trackName}" by ${j.artistName}, the best of ${j.smart.n} results (LRCLIB + NetEase) for ${j.smart.as}` : j ? 'From LRCLIB (lrclib.net)' : 'No lyrics were found for this song';
   if (!j) { box.innerHTML = '<div class="lyr-msg">No lyrics found for this song.<br>Press <b>Search</b> below to look for them yourself.</div>'; return; }
   if (j.instrumental) { box.innerHTML = '<div class="lyr-msg">♪ Instrumental ♪</div>'; return; }
@@ -2462,10 +2687,11 @@ function setupLyrics() {
   }, { passive: false });
   lyrOffLabel();
   $('#lyr-retry').onclick = () => searchLyrics();
-  $('#lyr-theme').onclick = () => {
-    const list = LYR_THEMES.filter(([k]) => k !== 'skin' || SKIN.on);   // (Skin only while a skin is on)
-    const i = list.findIndex(([k]) => k === LS.get('lyrTheme', 'green'));
-    setLyricsTheme(list[(i + 1) % list.length][0]);
+  // Theme: a list of the themes to pick from (Skin only while a skin is on)
+  $('#lyr-theme').onclick = e => {
+    const r = e.currentTarget.getBoundingClientRect();
+    openMenu({ clientX: r.left, clientY: r.bottom }, LYR_THEMES.filter(([k]) => k !== 'skin' || SKIN.on)
+      .map(([k, n]) => ({ label: n, check: LS.get('lyrTheme', 'green') === k, fn: () => setLyricsTheme(k) })));
   };
   setLyricsTheme(LS.get('lyrTheme', 'green'), true);
 }
@@ -2500,7 +2726,7 @@ const lyrSmartOn = () => !!LS.get('lyrSmart', false);
 function setLyrSmart(on) {
   LS.set('lyrSmart', !!on);
   showMsg(on ? 'SMART LYRICS: ON' : 'SMART LYRICS: OFF', 1800);
-  LYR.cache.clear(); LYR.key = null; lyricsForCurrent();
+  LYR.cache.clear(); LYR.key = null; VL.key = null; lyricsForCurrent();
 }
 const LYR_VERSION = /\b(live|acoustic|unplugged|demo|remix|mix|edit|version|instrumental|karaoke|session|sessions|remaster(ed)?|mono|stereo|radio|extended|bonus|take|rehearsal|cover|orchestral|piano|stripped|reprise|sped up|slowed|nightcore|official|video|audio|lyrics?|visuali[sz]er|hd|hq|4k|mv|explicit|clean|feat|ft|featuring|with|from|bbc|kexp|tiny desk)\b|\b\d{1,2}[-./]\d{1,2}[-./]\d{2,4}\b|\b(19|20)\d{2}\b/i;
 const LYR_KINDS = ['live', 'acoustic', 'unplugged', 'demo', 'remix', 'instrumental', 'karaoke', 'orchestral', 'piano', 'stripped', 'reprise', 'sped up', 'slowed', 'nightcore', 'extended'];
@@ -2839,12 +3065,12 @@ function lyrPick(key, x) {
   DB.set('lyrpick:' + x.id, { at: Date.now(), v: x });
   // (the 300 newest picks are kept)
   LS.set('lyrPicks', Object.fromEntries(Object.entries(p).sort((a, b) => b[1].at - a[1].at).slice(0, 300)));
-  if (S.track?.uri === key) { LYR.cache.set(key, { ...x, picked: true }); LYR.key = null; lyricsForCurrent(); }
+  if (S.track?.uri === key) { LYR.cache.set(key, { ...x, picked: true }); LYR.key = null; VL.key = null; lyricsForCurrent(); }
 }
 function lyrUnpick(key) {
   const p = LS.get('lyrPicks', {}); delete p[key]; LS.set('lyrPicks', p);
   { const o = lyrSongOffsets(); delete o[key]; LS.set('lyrSongOff', o); } // its timing went with it
-  if (S.track?.uri === key) { LYR.cache.delete(key); LYR.key = null; lyricsForCurrent(); }
+  if (S.track?.uri === key) { LYR.cache.delete(key); LYR.key = null; VL.key = null; lyricsForCurrent(); }
 }
 async function lyrSearch(song, who) {
   const get = async q => { const r = await fetch('https://lrclib.net/api/search?' + new URLSearchParams(q)); if (!r.ok) throw new Error('lyrics service error ' + r.status); return r.json(); };
@@ -2876,7 +3102,7 @@ function searchLyrics() {
     `<button class="btn yellow" data-go>Search</button></div>` +
     `<div class="lyrs-list" role="listbox"></div>` +
     `<div class="dlg-btns"><button class="btn lyrs-smart${lyrSmartOn() ? ' on' : ''}" data-smart title="Smart lyrics: for every song, Soranix searches the lyrics itself, picks the best match and sets the timing (videos with an intro get shifted; your corrections are kept per song)"><i></i>Smart lyrics</button>` +
-    `<span class="lyrs-gap"></span><button class="btn" data-auto title="Forget your pick for this song and use the lyrics Soranix finds by itself">Automatic lyrics</button><button class="btn" data-c>Close</button></div>` +
+    `<span class="lyrs-gap"></span><button class="btn" data-up title="Upload lyrics for this song to LRCLIB (lrclib.net) for everyone: paste them or open an .lrc file">Upload lyrics</button><button class="btn" data-auto title="Forget your pick for this song and use the lyrics Soranix finds by itself">Automatic lyrics</button><button class="btn" data-c>Close</button></div>` +
     `</div></div>`;
   $('#desktop').appendChild(back);
   const active = floatDlg(back);
@@ -2925,22 +3151,158 @@ function searchLyrics() {
   $('[data-go]', back).onclick = go;
   $('[data-smart]', back).onclick = e => { setLyrSmart(!lyrSmartOn()); e.currentTarget.classList.toggle('on', lyrSmartOn()); };
   auto.onclick = () => { lyrUnpick(key); showMsg('AUTOMATIC LYRICS AGAIN', 1500); close(); };
+  $('[data-up]', back).onclick = () => { close(); uploadLyrics(); };
   $('[data-c]', back).onclick = close;
   $('[data-x]', back).onclick = close;
   back.addEventListener('pointerdown', e => { if (e.target === back) close(); });
   song.focus(); song.select();
   go();
 }
-/* lyrics themes: Green (the original), Player (the player's own LCD display and pixel font),
+/* Upload lyrics (Search lyrics > Upload lyrics): lyrics for the playing song go to LRCLIB, the
+   free lyrics database Soranix reads from, so everyone gets them. Paste them, open an .lrc /
+   .txt file (or drop it on the window), or take the lyrics showing now (with your Sync timing).
+   Synced lines look like [01:23.45] text; anything else is sent as plain lyrics. LRCLIB matches
+   lyrics to a song by its title, artist, album and length, so those come from the playing song.
+   Uploads are public and can't be edited or deleted, so it asks first. */
+function lrcUpParse(text) {
+  text = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const tags = {}, lines = [], plainRows = [];
+  for (const raw of text.split('\n')) {
+    const tag = raw.match(/^\s*\[([a-z#]+):(.*)\]\s*$/i);
+    if (tag) { tags[tag[1].toLowerCase()] = tag[2].trim(); continue; }
+    const stamps = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const words = raw.replace(/\[\d+:\d+(?:\.\d+)?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').replace(/\s+/g, ' ').trim();
+    if (stamps.length) for (const m of stamps) lines.push({ t: (+m[1] * 60 + +m[2]) * 1000, text: words });
+    plainRows.push(words);
+  }
+  if (!lines.length) return { tags, synced: '', plain: plainRows.join('\n').replace(/\n{3,}/g, '\n\n').trim() };
+  // [offset:+500] moves every line 0.5 s earlier
+  const off = parseInt(tags.offset, 10) || 0;
+  lines.forEach(l => { l.t = Math.max(0, l.t - off); });
+  lines.sort((a, b) => a.t - b.t);
+  return {
+    tags,
+    synced: lines.map(l => (lrcStamp(l.t) + ' ' + l.text).trimEnd()).join('\n'),
+    plain: lines.map(l => l.text).join('\n').replace(/^\n+|\n+$/g, '').replace(/\n{3,}/g, '\n\n'),
+  };
+}
+// 83450 ms -> [01:23.45]
+function lrcStamp(ms) {
+  const cs = Math.round(Math.max(0, ms) / 10);
+  return `[${String(Math.floor(cs / 6000)).padStart(2, '0')}:${((cs % 6000) / 100).toFixed(2).padStart(5, '0')}]`;
+}
+function uploadLyrics() {
+  const t = S.track;
+  if (!t) return showMsg('PLAY A SONG FIRST', 1500);
+  if (!window.desktop?.lrclibPublish) return showMsg('UPLOADING LYRICS NEEDS THE DESKTOP APP', 2500);
+  if ($('.dlg-back .lyru-dlg')) return $('.lyru-dlg textarea').focus();
+  const w = lyrAsSong(t, { name: t.name || '', artist: t.artists?.[0]?.name || '', album: t.album?.name || '', dur: S.dur || 0 });
+  const durS = Math.round((w.dur || S.dur || 0) / 1000);
+  // the lyrics showing now, as LRC, with your timing (Sync / the shift buttons) built in
+  const showing = LYR.key === t.uri && LYR.lines?.length
+    ? LYR.lines.map(l => (lrcStamp(l.t - LYR_BASE - LYR.offset) + ' ' + l.text).trimEnd()).join('\n')
+    : LYR.key === t.uri && LYR.plain ? String(LYR.plain) : '';
+  closeMenus();
+  const back = document.createElement('div');
+  back.className = 'dlg-back';
+  const d = (isShown('main') && displayOf(winEl('main'))) || primaryDisplay();
+  Object.assign(back.style, { inset: 'auto', left: d.x + 'px', top: d.y + 'px', width: d.w + 'px', height: d.h + 'px' });
+  back.innerHTML =
+    `<div class="win dlg wide active lyru-dlg" role="dialog" aria-label="Upload lyrics">` +
+    `<div class="title"><span class="ridge"></span><span class="tname">UPLOAD LYRICS</span><span class="ridge"></span><span class="tbtn" data-x title="Close">&times;</span></div>` +
+    `<div class="dlg-body">` +
+    `<div class="dlg-note">For LRCLIB (lrclib.net), the free lyrics database Soranix uses. Uploads are public for everyone and can't be edited or deleted afterwards.</div>` +
+    `<div class="lyru-meta"><label class="dlg-f"><span>Song</span><input data-k="trackName" value="${esc(w.name)}" spellcheck="false"></label>` +
+    `<label class="dlg-f"><span>Artist</span><input data-k="artistName" value="${esc(w.artist)}" spellcheck="false"></label>` +
+    `<label class="dlg-f"><span>Album</span><input data-k="albumName" value="${esc(w.album || '')}" spellcheck="false"></label>` +
+    `<label class="dlg-f lyru-len"><span>Length</span><input data-len value="${durS ? fmt(durS * 1000) : ''}" title="The song's length (minutes:seconds). LRCLIB matches lyrics to songs by it, so it must be right within 2 seconds." spellcheck="false"></label></div>` +
+    `<label class="dlg-f"><span>Lyrics <i class="lyru-kind"></i></span><textarea class="lyru-text" spellcheck="false" placeholder="Paste the lyrics here, or open an .lrc file.&#10;&#10;Synced lyrics: one line each, like&#10;[00:12.30] First line&#10;[00:15.80] Second line&#10;&#10;Without times they are uploaded as plain lyrics."></textarea></label>` +
+    `<div class="lyru-tools"><button class="btn" data-file>Open .lrc file...</button>` +
+    `<button class="btn" data-now ${showing ? '' : 'disabled'} title="${showing ? 'The lyrics showing for this song now, with your timing (Sync and the shift buttons) built in' : 'No lyrics are showing for this song'}">Use the lyrics showing now</button>` +
+    `<input type="file" data-pick accept=".lrc,.txt,text/plain" hidden></div>` +
+    `<div class="dlg-note lyru-msg"></div>` +
+    `<div class="dlg-btns"><button class="btn yellow" data-go>Upload</button><button class="btn" data-c>Cancel</button></div>` +
+    `</div></div>`;
+  $('#desktop').appendChild(back);
+  const active = floatDlg(back);
+  const ta = $('.lyru-text', back), kind = $('.lyru-kind', back), msg = $('.lyru-msg', back), goBtn = $('[data-go]', back), len = $('[data-len]', back);
+  const field = k => $(`[data-k="${k}"]`, back);
+  let busy = false;
+  const close = () => { if (busy) return; back.remove(); removeEventListener('keydown', keys, true); };
+  const keys = e => { if (!active()) return; e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  addEventListener('keydown', keys, true);
+  const lenSec = () => { const m = len.value.trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$|^(\d+)$/); return !m ? 0 : m[4] ? +m[4] : (+m[1] || 0) * 3600 + +m[2] * 60 + +m[3]; };
+  const refresh = () => {
+    const p = lrcUpParse(ta.value);
+    kind.textContent = p.synced ? '(synced: ' + p.synced.split('\n').length + ' timed lines)' : p.plain ? '(plain, no times)' : '';
+    // an .lrc [length:] far from the song's own length: probably another version of the song
+    const L = (p.tags.length || '').match(/(\d+):(\d+)/), fileLen = L ? +L[1] * 60 + +L[2] : 0;
+    msg.textContent = fileLen && lenSec() && Math.abs(fileLen - lenSec()) > 3
+      ? `Note: the file says the song is ${fmt(fileLen * 1000)} long, the playing song is ${fmt(lenSec() * 1000)}. Make sure the timing fits this version.` : '';
+    msg.classList.remove('bad');
+  };
+  ta.oninput = refresh;
+  const useText = (text, from) => {
+    ta.value = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+    // an .lrc file's own title / artist / album fill only the boxes that are empty
+    const tg = lrcUpParse(ta.value).tags;
+    for (const [k, tk] of [['trackName', 'ti'], ['artistName', 'ar'], ['albumName', 'al']]) if (tg[tk] && !field(k).value.trim()) field(k).value = tg[tk];
+    refresh();
+    if (from) showMsg('LYRICS FROM ' + from.toUpperCase(), 1500);
+  };
+  const readFile = async f => {
+    if (f.size > 512 * 1024) { msg.textContent = 'That file is too big for lyrics.'; msg.classList.add('bad'); return; }
+    useText(await f.text(), f.name);
+  };
+  $('[data-file]', back).onclick = () => $('[data-pick]', back).click();
+  $('[data-pick]', back).onchange = e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) readFile(f); };
+  // or drop an .lrc file on the window
+  back.addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.stopPropagation(); } });
+  back.addEventListener('drop', e => {
+    const f = [...(e.dataTransfer?.files || [])].find(f => /\.(lrc|txt)$/i.test(f.name)); if (!f) return;
+    e.preventDefault(); e.stopPropagation(); readFile(f);
+  });
+  $('[data-now]', back).onclick = () => useText(showing, 'the lyrics window');
+  len.oninput = refresh;
+  goBtn.onclick = async () => {
+    const meta = { trackName: field('trackName').value.trim(), artistName: field('artistName').value.trim(), albumName: field('albumName').value.trim(), duration: lenSec() };
+    const bad = el => { el.classList.add('need'); el.focus(); };
+    for (const el of [field('trackName'), field('artistName'), field('albumName'), len]) el.classList.remove('need');
+    for (const k of ['trackName', 'artistName', 'albumName']) if (!meta[k]) return bad(field(k));
+    if (!meta.duration) return bad(len);
+    const p = lrcUpParse(ta.value);
+    if (!p.synced && !p.plain) { msg.textContent = 'Paste lyrics or open an .lrc file first.'; msg.classList.add('bad'); return ta.focus(); }
+    if (!await winConfirm(`Upload ${p.synced ? 'synced' : 'plain'} lyrics for "${meta.trackName}" by ${meta.artistName} (${meta.albumName}, ${fmt(meta.duration * 1000)}) to LRCLIB?\n\nThey become public for everyone and can't be edited or deleted afterwards.`, { title: 'UPLOAD LYRICS', ok: 'Upload' })) return;
+    busy = true; goBtn.disabled = true; back.classList.add('busy');
+    msg.classList.remove('bad');
+    msg.textContent = "Uploading... (LRCLIB's anti-spam check first: about 10 seconds)";
+    try {
+      await window.desktop.lrclibPublish({ ...meta, plainLyrics: p.plain, syncedLyrics: p.synced });
+      busy = false;
+      showMsg('LYRICS UPLOADED TO LRCLIB - THANK YOU', 3000);
+      close();
+    } catch (e) {
+      busy = false; goBtn.disabled = false; back.classList.remove('busy');
+      msg.textContent = 'Could not upload: ' + String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      msg.classList.add('bad');
+    }
+  };
+  $('[data-c]', back).onclick = close;
+  $('[data-x]', back).onclick = close;
+  if (showing) useText(showing); else refresh();
+  ta.focus();
+}
+/* lyrics themes: Default (the original green; saved as 'green'), Player (the player's own LCD display and pixel font),
    Sunset, and Skin (the classic skin's playlist colours; offered while a skin is on, and Green
    stands in for it without one). Switching re-draws the saved lyrics, so it costs no requests. */
-const LYR_THEMES = [['green', 'Green'], ['player', 'Player'], ['sunset', 'Sunset'], ['skin', 'Skin']];
+const LYR_THEMES = [['green', 'Default'], ['player', 'Player'], ['sunset', 'Sunset'], ['neon', 'Neon'], ['paper', 'Paper'], ['ocean', 'Ocean'],
+  ['amber', 'Amber'], ['karaoke', 'Karaoke'], ['clean', 'Clean'], ['fire', 'Fire'], ['skin', 'Skin']];
 function setLyricsTheme(k, quiet = false) {
   if (!LYR_THEMES.some(([x]) => x === k)) k = 'green';
   LS.set('lyrTheme', k);
   const b = $('.lyr-body'), shown = k === 'skin' && !SKIN.on ? 'green' : k;
   for (const [x] of LYR_THEMES) b.classList.toggle('lyrth-' + x, x === shown);
-  $('#lyr-theme').title = 'Lyrics theme: ' + LYR_THEMES.find(([x]) => x === k)[1] + ' (click for the next one)';
+  $('#lyr-theme').title = 'Lyrics theme: ' + LYR_THEMES.find(([x]) => x === k)[1] + ' (click to pick another)';
   if (!quiet) {
     showMsg('LYRICS THEME: ' + LYR_THEMES.find(([x]) => x === k)[1].toUpperCase(), 1500);
     if (LYR.lines) { LYR.key = null; lyricsForCurrent(); }
@@ -3115,6 +3477,7 @@ function playlistMenu(e, p) {
         .map(x => ({ label: x.name, fn: async () => { const t = await playlistTracks(p); if (t.length) addToPlaylist(t, x); } })),
     ] },
     { label: PINS.has(p.id) ? 'Unpin playlist' : 'Pin playlist', fn: () => togglePin(p) },
+    window.desktop?.dl && { label: 'Download...', disabled: !canList, fn: async () => { const t = await playlistTracks(p); if (t.length) downloadSongs(t, p.name); } },
     '-',
     { label: 'Share', key: 'S', sub: [
       { label: 'Copy playlist link', fn: () => copyText('https://open.spotify.com/playlist/' + p.id, 'LINK') },
@@ -3194,7 +3557,7 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
         catch (e) { picked = null; txt.textContent = e.message; }
       };
     }
-    const done = v => { back.remove(); removeEventListener('keydown', key, true); resolve(v); };
+    const done = v => { back.remove(); reportShape(); removeEventListener('keydown', key, true); resolve(v); };
     const submit = () => {
       if (!fields.length) return done(true);
       const vals = inputs.map(x => x.value);
@@ -3216,6 +3579,7 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
     $('[data-x]', back).onclick = () => done(no);
     back.addEventListener('pointerdown', e => { if (e.target === back) { const d = $('.dlg', back); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); } });
     if (inputs[0]) { inputs[0].focus(); inputs[0].select(); } else $('[data-ok]', back).focus();
+    reportShape();
   });
 }
 const winConfirm = (message, o = {}) => winDialog({ message, ...o });
@@ -3547,7 +3911,7 @@ function setupPixelText() {
    Library, Now Playing, Artist: drag the right edge, bottom edge or bottom-right corner.
    Playlist: drag its bottom-right corner (classic style). Main and EQ keep their fixed classic
    size (use Size in the menu). Sizes are remembered; Settings > Reset puts everything back. */
-const RESIZABLE = { lib: [480, 300], lyr: [260, 280], art: [340, 320], md: [320, 240] };
+const RESIZABLE = { lib: [480, 300], lyr: [260, 280], art: [340, 320], md: [320, 240], chat: [260, 180] };
 function applySizes() {
   const sz = LS.get('sizes', {});
   for (const k of Object.keys(RESIZABLE)) {
@@ -3556,6 +3920,7 @@ function applySizes() {
   }
   if (sz.pl) { $('#w-pl .zoom').style.width = sz.pl[0] + 'px'; $('#pllist').style.height = sz.pl[1] + 'px'; }
   if (sz.qu) { $('#w-qu .zoom').style.width = sz.qu[0] + 'px'; $('#qu-list').style.height = sz.qu[1] + 'px'; }
+  if (sz.vz) { $('#w-vz .zoom').style.width = sz.vz[0] + 'px'; $('#vz-cv').style.height = sz.vz[1] + 'px'; }
   const tw = LS.get('treeW'); if (tw) $('.treecol').style.width = tw + 'px';
 }
 function saveSize(k, w, h) { const sz = LS.get('sizes', {}); sz[k] = [Math.round(w), Math.round(h)]; LS.set('sizes', sz); markMoved(k); }
@@ -3644,6 +4009,19 @@ function setupResizing() {
     qmv.start = () => { qw0 = qz.offsetWidth; qh0 = ql.offsetHeight; };
     dragResize(qg, qmv, () => saveSize('qu', qz.offsetWidth, ql.offsetHeight));
   }
+  // Visualizer: same grip, any size
+  {
+    const vz = $('#w-vz .zoom'), vc = $('#vz-cv');
+    const vg = document.createElement('div'); vg.className = 'plgrip'; vg.title = 'Drag to resize'; vz.appendChild(vg);
+    let vw0, vh0;
+    const vmv = (dx, dy) => {
+      const k = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
+      vz.style.width = Math.max(200, Math.round(vw0 + dx / k)) + 'px';
+      vc.style.height = Math.max(40, Math.round(vh0 + dy / k)) + 'px';
+    };
+    vmv.start = () => { vw0 = vz.offsetWidth; vh0 = vc.offsetHeight; };
+    dragResize(vg, vmv, () => saveSize('vz', vz.offsetWidth, vc.offsetHeight));
+  }
   // library sidebar divider
   const split = $('#libsplit'), tree = $('.treecol');
   let tw0;
@@ -3710,62 +4088,186 @@ function dockedGroup(start) {
 }
 
 /* ------------------------------------------------------------------ About box */
-async function showAbout() {
-  // the real version (the one in package.json, same as the updater and the GitHub release)
+/* About Soranix: tabs like the classic About box. Soranix (what it is, tips), Credits, Keyboard
+   shortcuts, and Version history (every release's notes, from versions.js; pick a version, or
+   search all of them). */
+const ABOUT_TEXT = [
+  'A classic-style desktop music player for Spotify, YouTube Music and SoundCloud.',
+  '',
+  'UNOFFICIAL SOFTWARE',
+  'Soranix is an unofficial, fan-made project for personal use. It is not made, endorsed or supported by Spotify, YouTube or SoundCloud. "Spotify" is a trademark of Spotify AB.',
+  '',
+  'WHAT YOU NEED',
+  '- Spotify: a Spotify Premium account (needed for playback through Spotify\'s Web Playback SDK), and your own Spotify developer app (Client ID), since Spotify only allows a handful of users per app in development mode',
+  '- YouTube Music and SoundCloud: just sign in (both are still tests)',
+  '',
+  'TIPS',
+  '- Drag a window next to another to dock it; dragging the main player\'s title bar moves everything docked to it',
+  '- The logo button (bottom right) switches between Spotify, YouTube Music and SoundCloud',
+  '- Right-click songs and playlists for more options',
+  '- Click the time display to switch elapsed / remaining; click the visualizer to change its style',
+  '- Library, Now Playing, Artist and Playlist windows can be resized; columns too',
+  '- Main menu > Skins: classic Winamp skins (.wsz)',
+  '- More MilkDrop presets: right-click MilkDrop > MilkDrop presets > Get more presets (or drop a Butterchurn .json preset on Soranix)',
+  '- Menu > Settings resets window positions, sizes and column widths',
+  '',
+  'GOOD TO KNOW',
+  '- Balance really pans Soranix\'s sound (left / right) through Windows',
+  '- Up Next (the UP button in the library) shows what plays next: double-click a song to jump to it',
+  '- Spotify limits how many requests an app may make, so Soranix keeps copies of your playlists and lists on this PC and asks Spotify as rarely as it can. If Spotify asks to wait, saved copies keep working',
+  '- Updates: Soranix checks for new versions and asks before installing (Settings > Check for updates)',
+  '- Windows media controls, media keys and the taskbar preview buttons control Soranix too',
+  '- Your login and settings are stored only on this PC. Troubleshooting log: %APPDATA%\\Soranix\\soranix.log',
+].join('\n');
+const ABOUT_CREDITS = [
+  'MUSIC',
+  'Spotify: Spotify Web API and Web Playback SDK',
+  'YouTube Music and SoundCloud: played through their own web players',
+  '',
+  'LYRICS',
+  'LRCLIB (lrclib.net), and NetEase for Smart lyrics',
+  '',
+  'MORE',
+  'Artist info: MusicBrainz and Wikipedia',
+  'Download songs: yt-dlp (Unlicense) and ffmpeg (GPL), fetched on first use from their GitHub releases',
+  'Similar music: Deezer (related artists)',
+  'Visualizer: Butterchurn and its preset collection (MilkDrop presets by their many authors)',
+  'Skins: the classic Winamp 2 skin format (.wsz); many at the Winamp Skin Museum (skins.webamp.org)',
+  'Desktop app: Electron (castLabs build with Widevine)',
+  '',
+  'CONTRIBUTORS',
+  'nowimhere3: MilkDrop fullscreen across two screens',
+  '',
+  'github.com/mixooo/Soranix',
+].join('\n');
+// [keys, what they do]; a string alone is a heading
+const ABOUT_KEYS = [
+  'Playing',
+  ['Space', 'Play / pause'],
+  ['Z  X  C  V  B', 'Previous, play, pause, stop, next (the classic keys)'],
+  ['Ctrl+Right / Ctrl+Left', 'Next / previous song'],
+  ['Right / Left', 'Seek 5 seconds forward / back'],
+  ['Up / Down', 'Volume up / down (or the mouse wheel over the player)'],
+  ['Ctrl+Up / Ctrl+Down', 'Volume up / down'],
+  ['Ctrl+Shift+Down', 'Mute'],
+  ['S or Ctrl+S', 'Shuffle'],
+  ['R or Ctrl+R', 'Repeat'],
+  ['L', 'Eject: open your library'],
+  ['Ctrl+V', 'Play a copied Spotify, YouTube Music or SoundCloud link'],
+  'Windows and search',
+  ['Ctrl+K or Ctrl+L', 'Search the music service'],
+  ['Ctrl+F', 'Search inside the open playlist or list'],
+  ['Alt+Left / Alt+Right', 'Library: back / forward'],
+  ['Ctrl+N', 'New playlist'],
+  ['Ctrl+P', 'Settings'],
+  ['Ctrl+M', 'Mini mode (and back to the full player)'],
+  ['Alt+G', 'Equalizer window'],
+  ['Esc', 'Close a menu or pop-up; leave MilkDrop fullscreen'],
+  ['Double-click a title bar', 'Roll the window up into its title bar (shade) and back'],
+  'Playlist window',
+  ['Enter', 'Play the selected song'],
+  ['Del', 'Remove the selected songs'],
+  ['Ctrl+A', 'Select all'],
+  'MilkDrop',
+  ['Double-click the picture', 'Fullscreen / back'],
+  'Global hotkeys (Settings > Global hotkeys, also work in games)',
+  ['Ctrl+Alt+Space', 'Play / pause (or Ctrl+Alt+P / Ctrl+Alt+Home if Space is taken)'],
+  ['Ctrl+Alt+Right / Ctrl+Alt+Left', 'Next / previous song'],
+  ['Ctrl+Alt+Up / Ctrl+Alt+Down', 'Volume up / down'],
+  'While you type in a box, keys go to the box (Ctrl+K / L / F just jump to search)',
+];
+// release notes (a little Markdown) as HTML; `mark` highlights a search word
+function aboutNotes(md, mark) {
+  const hi = s => !mark ? s : s.replace(new RegExp('(' + mark.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark>$1</mark>');
+  const inline = s => hi(esc(s)).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  let html = '', list = false, fence = false;
+  for (const raw of String(md || '').split('\n')) {
+    const l = raw.trimEnd();
+    if (/^\s*```/.test(l)) { fence = !fence; continue; }
+    if (fence || /^\s*>\s*\[!/.test(l) || /^\s*\|/.test(l)) continue;
+    const li = l.match(/^\s*[-*]\s+(.*)/);
+    if (li) { if (!list) { html += '<ul>'; list = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (list) { html += '</ul>'; list = false; }
+    const h = l.match(/^#{1,4}\s+(.*)/), b = l.match(/^\*\*(.+)\*\*$/);
+    if (h || b) html += `<h4>${inline((h || b)[1])}</h4>`;
+    else if (l.trim()) html += `<p>${inline(l.replace(/^\s*>\s?/, ''))}</p>`;
+  }
+  return html + (list ? '</ul>' : '');
+}
+async function showAbout(tab = 'about') {
   const ver = APP_VERSION || (await window.desktop?.appVersion?.().catch(() => '')) || '';
-  winAlert([
-    `SORANIX ${ver}`.trim(),
-    'A classic-style desktop music player for your Spotify account.',
-    '',
-    'UNOFFICIAL SOFTWARE',
-    'Soranix is an unofficial, fan-made project for personal use. It is not made, endorsed or supported by Spotify. "Spotify" is a trademark of Spotify AB.',
-    '',
-    'WHAT YOU NEED',
-    '- A Spotify Premium account (needed for playback through Spotify\'s Web Playback SDK)',
-    '- Your own Spotify developer app (Client ID), since Spotify only allows a handful of users per app in development mode',
-    '',
-    'KEYBOARD',
-    'Space: play / pause      Ctrl+Right / Ctrl+Left: next / previous',
-    'Ctrl+S shuffle   Ctrl+R repeat   Ctrl+Up / Ctrl+Down volume   Ctrl+Shift+Down mute',
-    'Ctrl+K or Ctrl+L: search Spotify   Ctrl+F: search inside the open playlist / Liked Songs',
-    'Ctrl+N new playlist   Alt+Left / Alt+Right back / forward   Ctrl+P settings',
-    'Classic keys: Z prev  X play  C pause  V stop  B next  S shuffle  R repeat  L library',
-    'Left / Right: seek 5 s      Up / Down: volume',
-    'Playlist window: Enter plays, Del removes, Ctrl+A selects all',
-    'While you type in a box, keys go to the box (Ctrl+K / L / F just jump to search)',
-    '',
-    'TIPS',
-    '- Drag a window next to another to dock it; dragging the main player\'s title bar moves everything docked to it',
-    '- The logo button (bottom right) shows / hides the Spotify library',
-    '- Right-click songs and playlists for more options',
-    '- Click the time display to switch elapsed / remaining; click the visualizer to change its style',
-    '- Library, Now Playing, Artist and Playlist windows can be resized; columns too',
-    '- Menu > Settings resets window positions, sizes and column widths',
-    '',
-    'GOOD TO KNOW',
-    '- Balance really pans Soranix\'s sound (left / right) through Windows',
-    '- Up Next (the UP button) shows what plays next: double-click a song to jump to it',
-    '- Spotify limits how many requests an app may make, so Soranix keeps copies of your playlists and lists on this PC and asks Spotify as rarely as it can. If Spotify asks to wait, saved copies keep working',
-    '- Updates: Soranix checks for new versions and asks before installing (Settings > Check for updates)',
-    '- Windows media controls, media keys and the taskbar preview buttons control Soranix too',
-    '- Your login and settings are stored only on this PC. Troubleshooting log: %APPDATA%\\Soranix\\soranix.log',
-    '',
-    'CREDITS',
-    'Music and playback: Spotify Web API and Web Playback SDK',
-    'Lyrics: LRCLIB (lrclib.net)',
-    'Artist info: MusicBrainz and Wikipedia',
-    'Similar music: Deezer (related artists)',
-    'Visualizer: Butterchurn (MilkDrop presets)',
-    'Desktop app: Electron (castLabs build with Widevine)',
-    'github.com/mixooo/Soranix',
-  ].join('\n'), { title: 'ABOUT SORANIX', ok: 'Close', wide: true });
+  $('.dlg-back .about-dlg')?.closest('.dlg-back')?.remove();
+  closeMenus();
+  const back = document.createElement('div');
+  back.className = 'dlg-back';
+  const d = (isShown('main') && displayOf(winEl('main'))) || primaryDisplay();
+  Object.assign(back.style, { inset: 'auto', left: d.x + 'px', top: d.y + 'px', width: d.w + 'px', height: d.h + 'px' });
+  const vers = typeof VERSIONS !== 'undefined' ? VERSIONS : [];
+  const day = s => new Date(s + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const textBox = t => t.split('\n').map(l => /^[A-Z][A-Z ]+$/.test(l) ? `<h4>${esc(l)}</h4>` : l ? `<p>${esc(l)}</p>` : '').join('');
+  back.innerHTML =
+    `<div class="win dlg wide active about-dlg" role="dialog" aria-label="About Soranix">` +
+    `<div class="title"><span class="ridge"></span><span class="tname">ABOUT SORANIX</span><span class="ridge"></span><span class="tbtn" data-x title="Close">&times;</span></div>` +
+    `<div class="dlg-body">` +
+    `<div class="about-tabs" role="tablist">${[['about', 'Soranix'], ['credits', 'Credits'], ['keys', 'Keyboard shortcuts'], ['history', 'Version history']]
+      .map(([k, n]) => `<button class="about-tab" role="tab" data-tab="${k}">${n}</button>`).join('')}</div>` +
+    `<div class="about-page" data-page="about"><div class="about-ver">SORANIX ${esc(ver)}</div><div class="about-box">${textBox(ABOUT_TEXT)}</div></div>` +
+    `<div class="about-page" data-page="credits"><div class="about-box">${textBox(ABOUT_CREDITS)}</div></div>` +
+    `<div class="about-page" data-page="keys"><div class="about-box about-keys"><table>${ABOUT_KEYS.map(k => typeof k === 'string'
+      ? `<tr class="kh"><td colspan="2">${esc(k)}</td></tr>` : `<tr><td>${esc(k[0])}</td><td>${esc(k[1])}</td></tr>`).join('')}</table></div></div>` +
+    `<div class="about-page" data-page="history">` +
+    `<div class="about-hbar"><select data-v>${vers.map((x, i) => `<option value="${i}">Soranix ${esc(x.v)}${x.v === ver ? ' (this one)' : ''}</option>`).join('')}</select>` +
+    `<span class="about-date"></span><span class="lyrs-gap"></span><input data-find placeholder="Search..." spellcheck="false"><button class="btn" data-findgo>Search</button></div>` +
+    `<div class="about-box about-notes"></div></div>` +
+    `<div class="dlg-btns"><button class="btn" data-gh title="All releases on GitHub">Releases on GitHub</button><span class="lyrs-gap"></span><button class="btn" data-c>Close</button></div>` +
+    `</div></div>`;
+  $('#desktop').appendChild(back);
+  const active = floatDlg(back);
+  const close = () => { back.remove(); removeEventListener('keydown', keys, true); };
+  const keys = e => { if (!active()) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+  addEventListener('keydown', keys, true);
+  const show = k => {
+    for (const b of $$('.about-tab', back)) b.classList.toggle('on', b.dataset.tab === k);
+    for (const p of $$('.about-page', back)) p.hidden = p.dataset.page !== k;
+  };
+  for (const b of $$('.about-tab', back)) b.onclick = () => show(b.dataset.tab);
+  // version history: the version picked, its date and notes (a search word highlighted)
+  const sel = $('[data-v]', back), notes = $('.about-notes', back), find = $('[data-find]', back);
+  let term = '';
+  const pick = i => {
+    const x = vers[i]; if (!x) { notes.innerHTML = '<p>No version history in this copy.</p>'; return; }
+    sel.value = String(i);
+    $('.about-date', back).textContent = 'Released: ' + day(x.date);
+    notes.innerHTML = aboutNotes(x.notes, term); notes.scrollTop = 0;
+    notes.querySelector('mark')?.scrollIntoView({ block: 'center' });
+  };
+  sel.onchange = () => pick(+sel.value);
+  // Search: the next version (after the one showing, going back in time) that mentions the words
+  const search = () => {
+    term = find.value.trim();
+    if (!term) return pick(+sel.value);
+    const n = vers.length, from = +sel.value, low = term.toLowerCase();
+    for (let s = 1; s <= n; s++) {
+      const i = (from + s) % n;
+      if ((vers[i].notes + ' ' + vers[i].v).toLowerCase().includes(low)) return pick(i);
+    }
+    showMsg('NOT IN THE VERSION HISTORY: ' + term.toUpperCase(), 2000);
+  };
+  $('[data-findgo]', back).onclick = search;
+  find.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); search(); } };
+  $('[data-gh]', back).onclick = () => window.open('https://github.com/mixooo/Soranix/releases', '_blank');
+  $('[data-c]', back).onclick = close;
+  $('[data-x]', back).onclick = close;
+  pick(Math.max(0, vers.findIndex(x => x.v === ver)));
+  show(tab);
 }
 
 /* ------------------------------------------------------------------ real sound for the visualizers
-   The desktop app listens to what the PC is playing (Windows loopback) and analyses it locally.
-   If Spotify's protected audio turns out to be silent in that capture, the visualizers fall back
-   to the simulated beat. */
-const AUD = { ctx: null, src: null, an: null, freq: null, time: null, telemetry: null, tried: false, ok: false, heardAt: 0 };
+   The desktop app listens only to Soranix's own sound, never to other apps: this page (Spotify's
+   player and SoundCloud play here) and, while YouTube Music plays, the hidden YouTube Music
+   window (see capture-target in main.js). Both go into one analyser, locally. If nothing can be
+   heard, the visualizers fall back to the simulated beat. */
+const AUD = { ctx: null, src: null, mix: null, an: null, freq: null, time: null, telemetry: null, start: null, ok: false, heardAt: 0, srcs: {}, busy: {} };
 const NATIVE_AUD = { frame: null, receivedAt: 0, frames: 0, errors: 0, captureSequence: -1, captureSequenceAt: 0 };
 function decodeBase64Bytes(text) {
   const binary = atob(text);
@@ -3799,32 +4301,50 @@ function nativeAudioTelemetryFrame() {
   if (Number.isFinite(NATIVE_AUD.frame.capture_sample_frames_total) && now - NATIVE_AUD.captureSequenceAt > 750) return null;
   return NATIVE_AUD.frame;
 }
-async function startAudioCapture() {
-  if (AUD.tried) return AUD.ok;
-  AUD.tried = true;
-  if (!window.desktop || !navigator.mediaDevices?.getDisplayMedia) return false;
+
+// listen to one of Soranix's windows: 'page' or 'ytm'
+async function audioListen(which) {
+  if (AUD.srcs[which] || AUD.busy[which]) return !!AUD.srcs[which];
+  AUD.busy[which] = true;
   try {
     // the sound as it is: in stereo and without the voice-call filters (echo cancelling, noise
     // suppression and automatic loudness, on by default, bend music out of shape)
     const raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 };
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: raw })
-      .catch(() => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }));
+    const ask = async audio => { await window.desktop.captureTarget?.(which); return navigator.mediaDevices.getDisplayMedia({ video: true, audio }); };
+    const stream = await ask(raw).catch(() => ask(true));
     for (const t of stream.getAudioTracks()) await t.applyConstraints(raw).catch(() => {});
     stream.getVideoTracks().forEach(t => t.stop()); // only the sound is used
     const tracks = stream.getAudioTracks();
     if (!tracks.length) throw new Error('no sound track');
-    AUD.ctx = new AudioContext();
-    AUD.src = AUD.ctx.createMediaStreamSource(new MediaStream(tracks));
-    AUD.an = AUD.ctx.createAnalyser();
-    AUD.an.fftSize = 2048;
-    AUD.an.minDecibels = -90; AUD.an.maxDecibels = -10;
-    AUD.an.smoothingTimeConstant = 0.72;
-    AUD.src.connect(AUD.an); // analysed only, never played back
-    AUD.freq = new Uint8Array(AUD.an.frequencyBinCount); AUD.time = new Uint8Array(AUD.an.fftSize);
-    AUD.telemetry = new window.SoranixAudioTelemetry(AUD.an, { source: 'wasapi_loopback', sampleRate: AUD.ctx.sampleRate });
-    AUD.ok = true;
-    console.log('[audio] listening to system sound');
-  } catch (e) { console.log('[audio] system sound capture not available:', e.message); }
+    const src = AUD.ctx.createMediaStreamSource(new MediaStream(tracks));
+    src.connect(AUD.mix); // analysed only, never played back
+    AUD.srcs[which] = src;
+    // the window closed (YouTube Music's is closed when not needed): listened to again when it's back
+    tracks[0].addEventListener('ended', () => { if (AUD.srcs[which] === src) { src.disconnect(); delete AUD.srcs[which]; } });
+    console.log('[audio] listening to Soranix sound only:', which);
+  } catch (e) { console.log(`[audio] could not listen to ${which}:`, e.message); }
+  AUD.busy[which] = false;
+  return !!AUD.srcs[which];
+}
+// The first call starts listening; a call while that one is still going (MilkDrop reopened at
+// startup) waits for the same answer, instead of getting "no" and the simulated beat for good.
+function startAudioCapture() { return AUD.start ||= audioStart(); }
+async function audioStart() {
+  if (!window.desktop?.captureTarget || !navigator.mediaDevices?.getDisplayMedia) return false;
+  AUD.ctx = new AudioContext();
+  // every window's sound goes into one node (AUD.src), which the analyser, MilkDrop and the lyrics listener use
+  AUD.mix = AUD.ctx.createGain();
+  AUD.an = AUD.ctx.createAnalyser();
+  AUD.an.fftSize = 2048;
+  AUD.an.minDecibels = -90; AUD.an.maxDecibels = -10;
+  AUD.an.smoothingTimeConstant = 0.72;
+  AUD.mix.connect(AUD.an);
+  AUD.freq = new Uint8Array(AUD.an.frequencyBinCount); AUD.time = new Uint8Array(AUD.an.fftSize);
+  AUD.telemetry = window.SoranixAudioTelemetry ? new window.SoranixAudioTelemetry(AUD.an, { source: 'soranix_window_capture', sampleRate: AUD.ctx.sampleRate }) : null;
+  AUD.ok = await audioListen('page');
+  if (AUD.ok) AUD.src = AUD.mix;
+  // YouTube Music plays in its own window: listened to as well while it's the service
+  setInterval(() => { if (AUD.ok && YT.on && YT.svc === 'ytm' && !AUD.srcs.ytm) audioListen('ytm'); }, 3000);
   return AUD.ok;
 }
 function audioTelemetryFrame() {
@@ -3886,8 +4406,9 @@ if (window.desktop) setTimeout(() => startAudioCapture(), 1500);
 const MD = {
   vis: null, presets: null, names: [], idx: 0, auto: LS.get('mdAuto', true), autoAt: 0,
   raf: 0, size: '', maxTexture: 0, fake: null, fullscreen: null, spanPair: null, hintTimer: 0,
+  builtin: null, mine: new Set(), onlyMine: LS.get('mdOnlyMine', false), onlyFavs: LS.get('mdOnlyFavs', false),   // (presets: Soranix's own / yours, see mdNames)
   engine: LS.get('mdEngine', 'milkdrop'), shader: null, shaderNames: [], shaderIdx: 0,
-  blendStart: 0, blendFrom: 0, blendTo: 0, localLoaded: false, localCount: 0, quarantined: 0, canvas: null,
+  blendStart: 0, blendFrom: 0, blendTo: 0, localLoaded: false, localCount: 0, quarantined: 0, canvas: null, local: new Set(),
 };
 function loadScript(src) {
   return new Promise((res, rej) => {
@@ -4043,22 +4564,423 @@ async function loadLocalMilkdropPresets(rescan = false) {
     const result = await window.desktop.milkdrop(rescan ? 'rescan' : 'scan');
     const entries = result?.entries || [];
     const currentName = MD.names[MD.idx];
-    for (const entry of entries) if (entry?.name && entry.preset) MD.presets[entry.name] = entry.preset;
-    MD.names = Object.keys(MD.presets).sort((a, b) => a.localeCompare(b));
+    const incoming = new Set(entries.map(entry => entry?.name).filter(Boolean));
+    for (const name of MD.local) if (!incoming.has(name)) delete MD.presets[name];
+    MD.local.clear();
+    let loaded = 0;
+    for (const entry of entries) {
+      if (!entry?.name || !entry.preset) continue;
+      try {
+        MD.presets[entry.name] = mdClean(entry.preset);
+        MD.local.add(entry.name);
+        loaded++;
+      } catch (e) { console.log('[milkdrop] local preset skipped', entry.name, e.message); }
+    }
+    mdNames();
     if (currentName && MD.names.includes(currentName)) MD.idx = MD.names.indexOf(currentName);
     MD.localLoaded = true;
-    MD.localCount = entries.length;
+    MD.localCount = loaded;
     MD.quarantined = (result?.quarantine || []).length;
-    if (entries.length || MD.quarantined) {
-      console.log(`[milkdrop] local presets: ${entries.length} ready, ${MD.quarantined} quarantined`, result.rawDir);
+    if (loaded || MD.quarantined) {
+      console.log(`[milkdrop] local presets: ${loaded} ready, ${MD.quarantined} quarantined`, result.rawDir);
       if (isShown('md') && MD.engine === 'milkdrop') {
-        $('#md-status').textContent = entries.length ? `${entries.length} local MilkDrop preset${entries.length === 1 ? '' : 's'} loaded` : '';
-        if (entries.length) setTimeout(() => { if ($('#md-status').textContent.includes('local MilkDrop')) $('#md-status').textContent = ''; }, 2500);
+        $('#md-status').textContent = loaded ? `${loaded} local MilkDrop preset${loaded === 1 ? '' : 's'} loaded` : '';
+        if (loaded) setTimeout(() => { if ($('#md-status').textContent.includes('local MilkDrop')) $('#md-status').textContent = ''; }, 2500);
       }
     }
   } catch (e) { console.log('[milkdrop] local preset scan failed:', e.message); }
 }
-async function ensureMilkdrop() {
+
+/* ---- More MilkDrop presets: your own, in the Presets folder (%APPDATA%/Soranix/Presets).
+   Get presets downloads them from Butterchurn's preset collection (butterchurn-presets on npm, MIT,
+   through the jsDelivr CDN; Soranix ships 245 of its presets, the collection has about 1,750); or
+   load a Butterchurn .json preset file, or drop one on Soranix. Classic .milk files need converting
+   to .json first. */
+const MD_PACK = 'butterchurn-presets@2.4.7';
+const MD_CDN = `https://cdn.jsdelivr.net/npm/${MD_PACK}/presets/converted/`;
+/* Butterchurn runs a preset's equations as JavaScript, so every preset that didn't come with
+   Soranix is rebuilt before it's used: only numbers in its settings, its shaders as text (they run
+   on the graphics card, not as JavaScript), and its equations checked word by word: MilkDrop math
+   only (a.<variable>, numbers, operators, Math and Butterchurn's own functions, called right away),
+   with every [index] made a number, so an equation can't reach anything but the visualizer's own
+   numbers. All 1,752 of the collection's presets that pass compute the same as before. */
+const MD_MATH = new Set(['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'abs', 'floor', 'ceil', 'round', 'min', 'max', 'exp', 'log', 'sqrt', 'pow', 'sign', 'trunc']);
+const MD_FUNS = new Set(['div', 'sqrt', 'sqr', 'pow', 'mod', 'above', 'below', 'equal', 'bnot', 'band', 'bor', 'bitand', 'bitor', 'sigmoid', 'sign', 'rand', 'randint', 'log10']);
+const MD_WORDS = new Set(['var', 'for', 'do', 'while', 'if', 'else']);
+const mdBadName = n => /^__/.test(n) || n in Object.prototype || n === 'prototype';
+function mdCleanEq(src, where) {
+  if (src == null || src === '') return '';
+  if (typeof src !== 'string' || src.length > 200000) throw new Error(where + ': not text');
+  const re = /\s+|(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)|([A-Za-z_$][\w$]*)|("[A-Za-z_$][\w$]*"|'[A-Za-z_$][\w$]*')|(>>>=?|>>=?|<<=?|===?|!==?|&&|\|\||\+\+|--|[-+*\/%&|^]=?|[<>]=?|[!~?:;,.(){}\[\]=])/y;
+  const toks = [];
+  for (let m; re.lastIndex < src.length;) {
+    const at = re.lastIndex;
+    if (!(m = re.exec(src))) throw new Error(`${where}: "${src.slice(at, at + 12)}" isn't MilkDrop math`);
+    if (m[1]) toks.push({ t: 'num', v: m[1] });
+    else if (m[2]) toks.push({ t: 'id', v: m[2] });
+    else if (m[3]) toks.push({ t: 'str', v: '"' + m[3].slice(1, -1) + '"' });   // (a['x'] from .milk files: written a["x"])
+    else if (m[4]) toks.push({ t: 'op', v: m[4] });
+  }
+  const out = [], stack = [], at = i => toks[i] || {};
+  // the .milk converter writes some if-branches as (function(){ ...; return x; })(): allowed in
+  // exactly that shape, run on the spot (its body is checked like the rest)
+  let depth = 0, callNext = false;
+  const iife = [];
+  for (let i = 0; i < toks.length; i++) {
+    const k = toks[i], p = at(i - 1), n = at(i + 1);
+    if (callNext && !(k.v === '(' && n.v === ')')) throw new Error(where + ': a function not run on the spot');
+    if (k.t === 'num') { out.push(k.v); continue; }
+    if (k.t === 'str') {
+      // only a["name"] (how the converter writes a.var / a.in / a.const)
+      if (!(p.v === '[' && at(i - 2).v === 'a' && n.v === ']') || mdBadName(k.v.slice(1, -1))) throw new Error(where + ': text in an equation');
+      out.push(k.v); continue;
+    }
+    if (k.t === 'id') {
+      if (p.v === '.') {
+        const owner = at(i - 2).v;
+        if (owner === 'a') { if (mdBadName(k.v)) throw new Error(`${where}: a.${k.v} isn't allowed`); out.push(k.v); continue; }
+        if (owner === 'Math' && MD_MATH.has(k.v) && n.v === '(') { out.push(k.v); continue; }
+        throw new Error(`${where}: .${k.v} isn't allowed`);
+      }
+      if (k.v === 'a') { if (n.v !== '.' && n.v !== '[') throw new Error(where + ': a used on its own'); out.push(k.v); continue; }
+      if (k.v === 'Math') { if (n.v !== '.') throw new Error(where + ': Math used on its own'); out.push(k.v); continue; }
+      if (MD_FUNS.has(k.v)) { if (n.v !== '(') throw new Error(`${where}: ${k.v} used without calling it`); out.push(k.v); continue; }
+      if (MD_WORDS.has(k.v)) { out.push(k.v); continue; }
+      if (k.v === 'function') {
+        if (!(p.v === '(' && n.v === '(' && at(i + 2).v === ')' && at(i + 3).v === '{')) throw new Error(where + ': functions only as (function(){...})()');
+        iife.push(depth); out.push(k.v); continue;
+      }
+      if (k.v === 'return') { if (!iife.length) throw new Error(where + ': return outside (function(){...})()'); out.push(k.v); continue; }
+      // loop counters: b-e (the collection's presets), mdparser_idx1 / mdparser_count1... (.milk files converted here)
+      if (/^([b-e]|mdparser_(?:idx|count)\d+)$/.test(k.v) && !(k.v in window)) { out.push(k.v); continue; }
+      throw new Error(`${where}: "${k.v}" isn't MilkDrop math`);
+    }
+    if (k.v === '.') { if (!(p.v === 'a' || p.v === 'Math') || n.t !== 'id') throw new Error(where + ': . not after a or Math'); out.push('.'); continue; }
+    if (k.v === '(') {
+      if (callNext) { callNext = false; depth++; out.push('('); continue; }   // (function(){...}) ( ) : run on the spot
+      // a call only right after Math.x or one of Butterchurn's functions (checked above)
+      if ((p.t === 'id' && !MD_WORDS.has(p.v) && !MD_FUNS.has(p.v) && p.v !== 'function' && p.v !== 'return' &&!(at(i - 2).v === '.' && at(i - 3).v === 'Math')) || p.v === ')' || p.v === ']')
+        throw new Error(where + ': calls only MilkDrop functions');
+      depth++; out.push('('); continue;
+    }
+    if (k.v === ')') {
+      depth--;
+      if (iife.length && depth === iife[iife.length - 1] - 1) { iife.pop(); callNext = true; }
+      out.push(')'); continue;
+    }
+    if (k.v === '[') {
+      if (n.t === 'str') { stack.push(']'); out.push('['); continue; }
+      // indexes only on a's variables (megabuf[i]), and always as a number
+      if (!(p.t === 'id' && at(i - 2).v === '.' && at(i - 3).v === 'a') && p.v !== ']') throw new Error(where + ': [ ] only on a variable');
+      stack.push(')]'); out.push('[+('); continue;
+    }
+    if (k.v === ']') { const s = stack.pop(); if (!s) throw new Error(where + ': unbalanced ]'); out.push(s); continue; }
+    out.push(k.v);
+  }
+  if (stack.length || depth || iife.length || callNext) throw new Error(where + ': unbalanced ( ) or [ ]');
+  const code = out.join(' ') + ';';   // (spaces: "- -.5" must not become "--.5")
+  new Function('a', code + ' return a;');   // a syntax check only: compiled, not run
+  return code;
+}
+function mdCleanVals(v, where) {
+  const o = {};
+  if (v == null) return o;
+  if (typeof v !== 'object' || Array.isArray(v)) throw new Error(where + ': settings are not a list');
+  for (const [k, x] of Object.entries(v)) {
+    if (x == null) continue;   // (the .milk converter leaves some empty)
+    if (!/^[A-Za-z_]\w*$/.test(k) || mdBadName(k)) throw new Error(`${where}: setting ${k} isn't allowed`);
+    if (typeof x === 'boolean') { o[k] = +x; continue; }
+    if (typeof x !== 'number' || !Number.isFinite(x)) throw new Error(`${where}: setting ${k} isn't a number`);
+    o[k] = x;
+  }
+  return o;
+}
+function mdClean(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p) || !p.baseVals) throw new Error('not a Butterchurn preset');
+  const shader = (s, w) => { if (s == null) return ''; if (typeof s !== 'string' || s.length > 300000) throw new Error(w + ' shader is not text'); return s; };
+  const list = (l, w) => { if (l == null) return []; if (!Array.isArray(l) || l.length > 16) throw new Error(w + ' is not a list'); return l; };
+  return {
+    baseVals: mdCleanVals(p.baseVals, 'settings'),
+    init_eqs_str: mdCleanEq(p.init_eqs_str, 'init'),
+    frame_eqs_str: mdCleanEq(p.frame_eqs_str, 'frame'),
+    pixel_eqs_str: mdCleanEq(p.pixel_eqs_str, 'pixel'),
+    warp: shader(p.warp, 'warp'),
+    comp: shader(p.comp, 'comp'),
+    shapes: list(p.shapes, 'shapes').map((s, i) => ({
+      baseVals: mdCleanVals(s?.baseVals, 'shape ' + (i + 1)),
+      init_eqs_str: mdCleanEq(s?.init_eqs_str, 'shape ' + (i + 1)),
+      frame_eqs_str: mdCleanEq(s?.frame_eqs_str, 'shape ' + (i + 1)),
+    })),
+    waves: list(p.waves, 'waves').map((s, i) => ({
+      baseVals: mdCleanVals(s?.baseVals, 'wave ' + (i + 1)),
+      init_eqs_str: mdCleanEq(s?.init_eqs_str, 'wave ' + (i + 1)),
+      frame_eqs_str: mdCleanEq(s?.frame_eqs_str, 'wave ' + (i + 1)),
+      point_eqs_str: mdCleanEq(s?.point_eqs_str, 'wave ' + (i + 1)),
+    })),
+  };
+}
+// the presets MilkDrop goes through: Soranix's own and yours, only yours, or only your favorites
+function mdNames() {
+  const cur = MD.names[MD.idx];
+  const mine = [...new Set([...MD.mine, ...MD.local])], all = [...new Set([...Object.keys(MD.presets || {}), ...mine])];
+  const favs = mdFavsHere();
+  MD.names = (MD.onlyFavs && favs.length ? favs : MD.onlyMine && mine.length ? mine : all).sort((a, b) => a.localeCompare(b));
+  const i = MD.names.indexOf(cur); MD.idx = i < 0 ? 0 : i;
+}
+/* Favorite presets: the ★ button in the MilkDrop bar (or F, or right-click > MilkDrop presets)
+   marks the preset that's showing. Kept by name on this PC (LS mdFavs), so they last across
+   restarts and updates; Soranix's own presets and yours alike. "Only my favorites" makes ◀ ▶,
+   Random and Auto go through them only; the Favorites list jumps straight to one. */
+const mdFavs = () => LS.get('mdFavs', []);
+// (only the ones that are still there: a preset of yours removed from the folder drops out)
+// (before MilkDrop has loaded its presets once, every favorite counts)
+const mdFavsHere = () => (MD.presets ? mdFavs().filter(n => MD.mine.has(n) || MD.presets[n]) : mdFavs());
+function mdFavMark() {
+  const b = $('#md-fav'); if (!b) return;
+  const n = MD.names[MD.idx], on = !!n && mdFavs().includes(n);
+  b.classList.toggle('on', on); b.textContent = on ? '\u2605' : '\u2606';
+  b.title = on ? 'A favorite: click to take it off your favorites (F)' : 'Add this preset to your favorites (F)';
+}
+function mdFav(name = MD.names[MD.idx], on = !mdFavs().includes(name)) {
+  if (!name || !MD.vis) return;
+  const list = mdFavs().filter(n => n !== name);
+  if (on) list.push(name);
+  LS.set('mdFavs', list);
+  showMsg(on ? 'ADDED TO FAVORITES: ' + name.toUpperCase() : 'REMOVED FROM FAVORITES: ' + name.toUpperCase(), 1800);
+  // the last favorite gone while only favorites play: back to every preset
+  if (MD.onlyFavs && !mdFavsHere().length) { MD.onlyFavs = false; LS.set('mdOnlyFavs', false); }
+  if (MD.presets) {
+    const i = MD.idx; mdNames();
+    // taken off while only favorites play: the next favorite comes on
+    if (MD.names[MD.idx] !== name && MD.onlyFavs) mdPreset(Math.min(i, MD.names.length - 1));
+  }
+  mdFavMark();
+}
+function mdOnlyFavs(on) {
+  if (on && !mdFavsHere().length) return showMsg('NO FAVORITES YET: PRESS \u2606 ON A PRESET YOU LIKE', 2500);
+  MD.onlyFavs = on; LS.set('mdOnlyFavs', on);
+  if (on && MD.onlyMine) { MD.onlyMine = false; LS.set('mdOnlyMine', false); }
+  if (MD.presets) { mdNames(); if (on && !mdFavs().includes(MD.names[MD.idx])) mdPreset(Math.floor(Math.random() * MD.names.length)); }
+  mdFavMark();
+  showMsg(on ? 'MILKDROP: ONLY YOUR FAVORITES' : 'MILKDROP: ALL PRESETS', 1500);
+}
+// the Favorites ▾ button in the MilkDrop bar: your favorites, click one to play it
+function mdFavMenu(e) {
+  const b = e.currentTarget.getBoundingClientRect();
+  const cur = MD.vis ? MD.names[MD.idx] : null;
+  const favs = mdFavsHere().sort((a, b) => a.localeCompare(b));
+  const items = favs.length ? favs.map(n => ({ label: n, check: n === cur, fn: () => mdGoTo(n) }))
+    : [{ label: 'No favorites yet: press ☆ on a preset you like', disabled: true }];
+  items.push('-', { label: `Only my favorites (${favs.length})`, check: MD.onlyFavs, disabled: !favs.length && !MD.onlyFavs, fn: () => mdOnlyFavs(!MD.onlyFavs) });
+  openMenu({ clientX: b.left, clientY: b.top, stopPropagation() { e.stopPropagation(); }, preventDefault() { e.preventDefault(); } }, items);
+}
+// a favorite from the list: shown now (the only-favorites / only-yours choice makes room for it)
+async function mdGoTo(name) {
+  // MilkDrop closed (the player's visualizer menu): it opens on that preset
+  if (!isShown('md')) await toggleMilkdrop(true);
+  for (let i = 0; i < 50 && !MD.vis; i++) await new Promise(r => setTimeout(r, 100));
+  if (!MD.vis) return;
+  if (!MD.names.includes(name)) {
+    if (MD.onlyMine) { MD.onlyMine = false; LS.set('mdOnlyMine', false); }
+    mdNames();
+  }
+  const i = MD.names.indexOf(name);
+  if (i >= 0) mdPreset(i);
+}
+async function mdLoadMine() {
+  try { MD.mine = new Set(await window.desktop?.presets?.('list') || []); } catch { MD.mine = new Set(); }
+  if (MD.presets) mdNames();
+}
+// one of your presets, read and rebuilt the first time it plays
+async function mdMine(name) {
+  if (MD.presets[name]) return MD.presets[name];
+  const p = mdClean(JSON.parse(await window.desktop.presets('read', name)));
+  MD.presets[name] = p; return p;
+}
+// save a preset (text of a .json file) in the Presets folder, after checking it
+async function mdAdd(name, text) {
+  const p = mdClean(JSON.parse(text));
+  const n = await window.desktop.presets('add', name, text);
+  MD.mine.add(n);
+  if (MD.presets) { MD.presets[n] = p; mdNames(); }
+  return n;
+}
+async function mdAddFiles(files) {
+  const ok = [], bad = [];
+  for (const f of files) {
+    if (/\.milk$/i.test(f.name)) { bad.push(`${f.name}: a classic .milk file (Soranix plays Butterchurn .json presets; .milk needs converting first)`); continue; }
+    try { ok.push(await mdAdd(f.name.replace(/\.json$/i, ''), await f.text())); } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+  }
+  if (ok.length) {
+    showMsg(ok.length === 1 ? 'PRESET ADDED: ' + ok[0].toUpperCase() : ok.length + ' PRESETS ADDED', 2500);
+    if (!isShown('md')) await toggleMilkdrop(true);
+    if (MD.vis) mdPreset(MD.names.indexOf(ok[0]), 0);
+  }
+  if (bad.length) winAlert((ok.length ? 'Some files were not added:\n\n' : 'Not added:\n\n') + bad.slice(0, 8).join('\n') + (bad.length > 8 ? `\n...and ${bad.length - 8} more` : ''), { title: 'MILKDROP PRESETS' });
+}
+function mdPickFiles() {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,.milk'; i.multiple = true;
+  i.onchange = () => i.files.length && mdAddFiles([...i.files]); i.click();
+}
+async function mdRemove() {
+  const n = MD.names[MD.idx]; if (!MD.mine.has(n)) return;
+  if (!await winConfirm(`Remove the preset "${n}" from your presets?`, { title: 'MILKDROP PRESETS', ok: 'Remove' })) return;
+  await window.desktop.presets('remove', n).catch(() => {});
+  MD.mine.delete(n); if (!MD.builtin.has(n)) delete MD.presets[n];
+  if (!MD.builtin.has(n) && mdFavs().includes(n)) LS.set('mdFavs', mdFavs().filter(x => x !== n));
+  if (MD.onlyFavs && !mdFavsHere().length) { MD.onlyFavs = false; LS.set('mdOnlyFavs', false); }
+  const i = MD.idx; mdNames(); mdPreset(Math.min(i, MD.names.length - 1));
+  showMsg('PRESET REMOVED', 1500);
+}
+function mdOnlyMine(on) {
+  if (on && !MD.mine.size && !MD.local.size) return showMsg('NO PRESETS OF YOUR OWN YET: GET SOME FIRST', 2500);
+  MD.onlyMine = on; LS.set('mdOnlyMine', on);
+  if (on && MD.onlyFavs) { MD.onlyFavs = false; LS.set('mdOnlyFavs', false); }
+  if (MD.presets) { mdNames(); if (on && !MD.mine.has(MD.names[MD.idx]) && !MD.local.has(MD.names[MD.idx])) mdPreset(Math.floor(Math.random() * MD.names.length)); }
+  showMsg(on ? 'MILKDROP: ONLY YOUR PRESETS' : 'MILKDROP: ALL PRESETS', 1500);
+}
+
+/* Get presets: the collection's list (one request, kept for a week), the ones Soranix doesn't
+   have yet. Click one to try it in MilkDrop (it isn't kept); Add keeps the picked one, Add all
+   keeps every one in the list (with the search, every one that matches). */
+async function mdCatalog() {
+  const kept = LS.get('mdCatalog', null);
+  if (kept?.pack === MD_PACK && Date.now() - kept.at < 7 * DAY) return kept.names;
+  const r = await fetch(`https://data.jsdelivr.com/v1/package/npm/${MD_PACK}`);
+  if (!r.ok) throw new Error('the preset list answered ' + r.status);
+  const j = await r.json();
+  const names = (j.files?.find(f => f.name === 'presets')?.files?.find(f => f.name === 'converted')?.files || [])
+    .filter(f => f.type === 'file' && /\.json$/i.test(f.name)).map(f => f.name.slice(0, -5));
+  if (!names.length) throw new Error('the preset list was empty');
+  LS.set('mdCatalog', { pack: MD_PACK, at: Date.now(), names });
+  return names;
+}
+async function mdFetch(name) {
+  const r = await fetch(MD_CDN + encodeURIComponent(name) + '.json');
+  if (!r.ok) throw new Error('download answered ' + r.status);
+  const text = await r.text();
+  if (text.length > 2e6) throw new Error('preset too big');
+  return { text, preset: mdClean(JSON.parse(text)) };
+}
+async function getPresets() {
+  if ($('.dlg-back .mdg-dlg')) return $('.mdg-dlg input').focus();
+  closeMenus();
+  if (!isShown('md')) toggleMilkdrop(true);
+  const back = document.createElement('div');
+  back.className = 'dlg-back';
+  const d = (isShown('main') && displayOf(winEl('main'))) || primaryDisplay();
+  Object.assign(back.style, { inset: 'auto', left: d.x + 'px', top: d.y + 'px', width: d.w + 'px', height: d.h + 'px' });
+  back.innerHTML =
+    `<div class="win dlg wide active mdg-dlg" role="dialog" aria-label="Get MilkDrop presets">` +
+    `<div class="title"><span class="ridge"></span><span class="tname">GET MILKDROP PRESETS</span><span class="ridge"></span><span class="tbtn" data-x title="Close">&times;</span></div>` +
+    `<div class="dlg-body">` +
+    `<div class="lyrs-for">Free presets from Butterchurn's preset collection. Click one to try it in MilkDrop; Add keeps it.</div>` +
+    `<div class="lyrs-q"><label class="dlg-f"><span>Search</span><input data-q placeholder="a name or an artist (Flexi, Geiss, Rovastar...)" spellcheck="false" autocomplete="off"></label></div>` +
+    `<div class="lyrs-list mdg-list" role="listbox"><div class="lyrs-msg">Getting the list...</div></div>` +
+    `<div class="mdg-status"></div>` +
+    `<div class="dlg-btns"><button class="btn" data-folder title="Your presets are kept here">Open the presets folder</button><span class="lyrs-gap"></span>` +
+    `<button class="btn" data-all disabled>Add all</button><button class="btn yellow" data-add disabled>Add</button><button class="btn" data-c>Close</button></div>` +
+    `</div></div>`;
+  $('#desktop').appendChild(back);
+  const active = floatDlg(back);
+  const list = $('.mdg-list', back), q = $('[data-q]', back), status = $('.mdg-status', back), add = $('[data-add]', back), all = $('[data-all]', back);
+  let names = [], shown = [], pick = null, busy = false, tries = 0;
+  const tried = new Map();   // name -> downloaded text (kept until the window closes, so Add needs no second download)
+  const close = () => { busy = false; back.remove(); removeEventListener('keydown', keys, true); };
+  const keys = e => {
+    if (!active()) return;
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'Enter' && pick) { e.preventDefault(); add.click(); }
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && list.querySelector('.lyrs-row')) {
+      e.preventDefault();
+      const rows = [...list.querySelectorAll('.lyrs-row')], i = rows.indexOf(document.activeElement);
+      const r = rows[e.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)] || rows[0];
+      r.focus(); r.click();
+    }
+  };
+  addEventListener('keydown', keys, true);
+  const have = n => MD.mine.has(n) || MD.builtin?.has(n);
+  const render = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    shown = names.filter(n => words.every(w => n.toLowerCase().includes(w)));
+    const fresh = shown.filter(n => !have(n)).length;
+    all.textContent = fresh ? `Add all ${fresh}` : 'Add all'; all.disabled = !fresh || busy;
+    add.disabled = !pick || have(pick) || busy;
+    if (!shown.length) { list.innerHTML = `<div class="lyrs-msg">No presets match "${esc(q.value)}".</div>`; return; }
+    list.innerHTML = shown.map((n, i) => `<button class="lyrs-row mdg-row${n === pick ? ' on' : ''}${have(n) ? ' have' : ''}" data-i="${i}" title="${esc(n)}">` +
+      `<span class="lyrs-t">${esc(n)}</span><span class="lyrs-k">${MD.builtin?.has(n) ? 'in Soranix' : MD.mine.has(n) ? 'added' : 'new'}</span></button>`).join('');
+  };
+  const tryIt = async n => {
+    pick = n; render();
+    list.querySelector('.mdg-row.on')?.focus();
+    if (!MD.vis && !(await ensureMilkdrop())) return;
+    const my = ++tries;
+    try {
+      let p = MD.presets[n];
+      if (!p) { status.textContent = 'Downloading ' + n + '...'; const got = await mdFetch(n); tried.set(n, got.text); p = got.preset; }
+      if (my !== tries || !back.isConnected) return;
+      MD.vis.loadPreset(p, 1.5);
+      $('#md-name').textContent = n; $('#md-name').title = n; MD.autoAt = performance.now();
+      status.textContent = have(n) ? `Playing: ${n}` : `Trying: ${n} (Add to keep it)`;
+    } catch (e) { if (my === tries) status.textContent = `${n}: ${e.message}`; }
+  };
+  list.onclick = e => { const r = e.target.closest('.mdg-row'); if (r) tryIt(shown[+r.dataset.i]); };
+  q.oninput = () => render();
+  add.onclick = async () => {
+    const n = pick; if (!n || have(n)) return;
+    busy = true; render();
+    try { await mdAdd(n, tried.get(n) || (await mdFetch(n)).text); MD.idx = MD.names.indexOf(n); status.textContent = 'Added: ' + n; }
+    catch (e) { status.textContent = `${n}: ${e.message}`; }
+    busy = false; if (back.isConnected) render();
+  };
+  all.onclick = async () => {
+    const todo = shown.filter(n => !have(n)); if (!todo.length) return;
+    if (todo.length > 20 && !await winConfirm(`Download ${todo.length} presets (about ${Math.max(1, Math.round(todo.length * 7.5 / 1000))} MB) into your presets folder?`, { title: 'MILKDROP PRESETS', ok: 'Download' })) return;
+    busy = true; render();
+    let done = 0, failed = 0, at = 0;
+    const one = async () => {
+      while (busy && at < todo.length) {
+        const n = todo[at++];
+        try { await mdAdd(n, tried.get(n) || (await mdFetch(n)).text); done++; } catch { failed++; }
+        status.textContent = `Downloading... ${done + failed} / ${todo.length}`;
+      }
+    };
+    await Promise.all([one(), one(), one(), one()]);   // 4 at a time
+    const stopped = !busy;
+    busy = false;
+    if (back.isConnected) { status.textContent = `${stopped ? 'Stopped: ' : ''}${done} preset${done === 1 ? '' : 's'} added${failed ? `, ${failed} skipped (not MilkDrop math only, or the download failed)` : ''}.`; render(); }
+    if (done) showMsg(done + ' PRESETS ADDED', 2000);
+  };
+  $('[data-folder]', back).onclick = () => window.desktop.presets('folder');
+  $('[data-c]', back).onclick = close;
+  $('[data-x]', back).onclick = close;
+  q.focus();
+  try {
+    if (!MD.builtin) await mdBuiltin();
+    names = await mdCatalog();
+    if (!back.isConnected) return;
+    // what Soranix and you don't have yet first, then the rest
+    names.sort((a, b) => (have(a) - have(b)) || a.localeCompare(b));
+    status.textContent = `${names.filter(n => !have(n)).length} presets you don't have yet, of ${names.length}.`;
+    render();
+  } catch (e) { list.innerHTML = `<div class="lyrs-msg">Could not get the preset list.<br>${esc(e.message)}</div>`; }
+}
+// the names of the presets that come with Soranix (without starting MilkDrop)
+async function mdBuiltin() {
+  if (MD.builtin) return MD.builtin;
+  await loadScript('vendor/butterchurnPresets.min.js');
+  await loadScript('vendor/butterchurnPresetsExtra.min.js');
+  const pk = x => (x?.default || x)?.getPresets?.() || {};
+  MD.builtin = new Set([...Object.keys(pk(window.butterchurnPresets)), ...Object.keys(pk(window.butterchurnPresetsExtra))]);
+  return MD.builtin;
+}
+// (one start at a time: the Get presets window and opening MilkDrop can both start it)
+function ensureMilkdrop() {
+  if (MD.vis) return Promise.resolve(true);
+  return MD.starting ||= mdStart().finally(() => { MD.starting = null; });
+}
+async function mdStart() {
   if (MD.vis) return true;
   const msg = $('#md-status');
   msg.textContent = 'Loading MilkDrop...';
@@ -4070,7 +4992,9 @@ async function ensureMilkdrop() {
   const bc = window.butterchurn?.default || window.butterchurn;
   const pk = x => (x?.default || x)?.getPresets?.() || {};
   MD.presets = Object.assign({}, pk(window.butterchurnPresets), pk(window.butterchurnPresetsExtra));
-  MD.names = Object.keys(MD.presets).sort((a, b) => a.localeCompare(b));
+  MD.builtin = new Set(Object.keys(MD.presets));
+  await mdLoadMine();   // (yours, from the Presets folder: read when they first play)
+  mdNames();
   if (!MD.localLoaded) setTimeout(() => loadLocalMilkdropPresets(), 0);
   await ensureShaderCore();
   await startAudioCapture();
@@ -4098,13 +5022,27 @@ async function ensureMilkdrop() {
   mdPreset(Math.floor(Math.random() * MD.names.length), 0);
   return true;
 }
-function mdPreset(i, blend = 2.7) {
+async function mdPreset(i, blend = 2.7, tries = 0) {
   if (!MD.vis || !MD.names.length) return;
   MD.idx = (i + MD.names.length) % MD.names.length;
   const name = MD.names[MD.idx];
-  try { MD.vis.loadPreset(MD.presets[name], blend); } catch (e) { console.log('[milkdrop] preset failed', name, e.message); }
-  $('#md-name').textContent = name; $('#md-name').title = name;
   MD.autoAt = performance.now();
+  let p = MD.presets[name];
+  if (!p && MD.mine.has(name)) {
+    try { p = await mdMine(name); }
+    catch (e) {
+      // one of yours that can't be used: say why once, and go on to the next one
+      console.log('[milkdrop] preset skipped', name, e.message);
+      showMsg('PRESET SKIPPED: ' + name.toUpperCase() + ' (' + e.message + ')', 3000);
+      MD.mine.delete(name); mdNames();
+      if (tries < 5 && MD.names.length) return mdPreset(MD.idx, blend, tries + 1);
+      return;
+    }
+    if (MD.names[MD.idx] !== name) return;   // (another preset was picked meanwhile)
+  }
+  try { MD.vis.loadPreset(p, blend); } catch (e) { console.log('[milkdrop] preset failed', name, e.message); }
+  $('#md-name').textContent = name; $('#md-name').title = name + ((MD.mine.has(name) || MD.local.has(name)) ? ' (yours)' : '');
+  mdFavMark();
 }
 let mdLast = 0;
 function mdRenderSize(w, h) {
@@ -4119,7 +5057,7 @@ function mdRenderSize(w, h) {
 function mdFrame(now) {
   const shaderMode = MD.engine === 'shader';
   if ((!shaderMode && !MD.vis) || (shaderMode && !MD.shader) || !isShown('md')) { MD.raf = 0; return; }
-  if (document.visibilityState === 'hidden' || now - mdLast < 1000 / 60 - 2) { MD.raf = requestAnimationFrame(mdFrame); return; }
+  if (unseen() || now - mdLast < 1000 / 60 - 2) { MD.raf = requestAnimationFrame(mdFrame); return; }
   mdLast = now;
   if (MD.auto && performance.now() - MD.autoAt > 20000) visualRandomPreset();
   const mix = visualEngineMix(now);
@@ -4154,41 +5092,69 @@ async function toggleMilkdrop(on = !isShown('md')) {
 }
 /* Settings > Lyrics on the visualizer: the line being sung floats over MilkDrop (also in
    fullscreen), karaoke style. Lyrics come from LRCLIB like the Now Playing window (and share
-   its saved copies), so this costs no Spotify requests. Off by default. */
-const VL = { on: LS.get('mdLyrics', false), key: null, lines: null, cur: -2, size: 0 };
+   its saved copies), so this costs no Spotify requests. Off by default.
+   One lookup per song, shared with the lyrics window (lyrLookup): lyrics you picked with Search
+   show here too, and while the lyrics window shows the same song its lines and timing (arrows,
+   Sync, listening) are used as they change. Turning Lyrics on looks again; a lookup that failed
+   is asked once more after 15 s. No lyrics, plain (unsynced) lyrics or an instrumental say so
+   for a few seconds instead of showing nothing. */
+const VL = { on: LS.get('mdLyrics', false), key: null, lines: null, offset: null, note: '', noteAt: 0, retry: null, shown: null, cur: -2, size: 0 };
+function vlNote(text) { VL.note = text; VL.noteAt = performance.now(); VL.shown = null; }
 function setVisLyrics(on) {
-  VL.on = on; LS.set('mdLyrics', on); VL.cur = -2;
+  VL.on = on; LS.set('mdLyrics', on); VL.cur = -2; VL.shown = null;
+  if (on) VL.key = null;
   $('#md-lyr').classList.toggle('on', false);
+  $('#md-lyrics')?.classList.toggle('on', on);
   showMsg(on ? 'LYRICS ON THE VISUALIZER: ON' : 'LYRICS ON THE VISUALIZER: OFF', 2000);
 }
 async function visLyricsLoad(t) {
   const key = t.uri;
-  VL.key = key; VL.lines = null; VL.cur = -2;
-  let j = LYR.cache.get(key);
-  if (j === undefined) {
-    const info = { name: t.name, artist: t.artists?.[0]?.name || '', album: t.album?.name || '', dur: S.dur || t.duration_ms || 0 };
-    try { j = lyrSmartOn() ? await smartLyrics(t, info) : YT.on ? await ytLyrics(t, info) : await fetchLyrics(info); LYR.cache.set(key, j); } catch { j = null; }
+  VL.key = key; VL.lines = null; VL.offset = null; VL.note = ''; VL.cur = -2; VL.shown = null;
+  const dur = S.dur || t.duration_ms || 0;
+  const info = { name: t.name, artist: t.artists?.[0]?.name || '', album: t.album?.name || '', dur };
+  let j;
+  try { j = await lyrLookup(t, info); }
+  catch {
+    if (VL.key !== key) return;
+    VL.lines = [];
+    if (VL.retry !== key) { VL.retry = key; setTimeout(() => { if (VL.key === key) VL.key = null; }, 15000); }
+    else vlNote('LYRICS SERVICE NOT REACHED');
+    return;
   }
-  if (VL.key === key) {
-    const mine = lyrSmartOn() ? lyrSongOffsets()[key] : null;
-    VL.lines = j && !j.instrumental ? lyrScaled(j.limusic || parseLRC(j.syncedLyrics), mine?.scale ? { scale: mine.scale } : lyrTiming(j, S.dur || t.duration_ms || 0)) : [];
-  }
+  if (VL.key !== key) return;
+  // the same timing the lyrics window would use for this song
+  const mine = lyrSmartOn() || j?.picked ? lyrSongOffsets()[key] : null;
+  const tm = mine?.scale ? { introMs: 0, scale: mine.scale } : lyrTiming(j, dur);
+  VL.offset = mine ? mine.ms : lyrSmartOn() ? -tm.introMs : LS.get('lyrOffset2', 0);
+  const raw = j && !j.instrumental ? j.limusic || parseLRC(j.syncedLyrics) : [];
+  VL.lines = lyrScaled(raw, tm);
+  if (!raw.length) vlNote(!j ? 'NO LYRICS FOUND' : j.instrumental ? '\u266A INSTRUMENTAL \u266A' : 'LYRICS NOT TIME-SYNCED');
 }
 function visLyricsTick() {
   const box = $('#md-lyr');
   const show = VL.on && isShown('md') && !!S.track && !S.stopped;
   if (!show) { if (box.classList.contains('on')) box.classList.remove('on'); return; }
   if (VL.key !== S.track.uri) { visLyricsLoad(S.track); }
-  const L2 = VL.lines;
-  if (!L2 || !L2.length) { if (box.classList.contains('on')) box.classList.remove('on'); return; }
+  // the lyrics window showing this song: its lines and timing, as you change them there
+  const win = isShown('lyr') && LYR.key === VL.key && LYR.lines?.length;
+  const L2 = win ? LYR.lines : VL.lines;
   // In a span the overlays occupy only the origin display.
   const h = $('#md-overlays').clientHeight, size = Math.round(Math.max(13, Math.min(64, h / 11)));
   if (size !== VL.size) { VL.size = size; box.style.setProperty('--lyr-size', size + 'px'); }
-  const pos = curPos() + LYR_BASE + LYR.offset;
+  if (!L2 || !L2.length) {
+    if (VL.note && performance.now() - VL.noteAt < 4000) {
+      if (VL.shown !== VL.note) { VL.shown = VL.note; VL.cur = -2; box.classList.add('on'); $('.cur', box).textContent = VL.note; $('.nxt', box).textContent = ''; }
+      return;
+    }
+    VL.shown = null;
+    if (box.classList.contains('on')) box.classList.remove('on');
+    return;
+  }
+  const pos = curPos() + LYR_BASE + (win ? LYR.offset : VL.offset ?? LYR.offset);
   let i = -1;
   for (let k = 0; k < L2.length && L2[k].t <= pos; k++) i = k;
-  if (i === VL.cur) return;
-  VL.cur = i;
+  if (i === VL.cur && L2 === VL.shown) return;
+  VL.cur = i; VL.shown = L2;
   const cur = i >= 0 ? L2[i].text.trim() : '', nxt = (L2[i + 1]?.text || '').trim();
   box.classList.add('on');
   $('.cur', box).textContent = cur || (i >= 0 ? '\u266A' : '');
@@ -4309,16 +5275,33 @@ function shaderAdjust(control, delta) {
   showMsg(`SHADER ${control.toUpperCase()}: ${MD.shader[control].toFixed(2)}`, 1300);
 }
 function mdPresetItems() {
+  const cur = MD.vis ? MD.names[MD.idx] : null, isFav = !!cur && mdFavs().includes(cur);
+  const favs = mdFavsHere().sort((a, b) => a.localeCompare(b));
   const items = [
     { label: 'Visual engine: MilkDrop', check: MD.engine === 'milkdrop', fn: () => setVisualEngine('milkdrop') },
     { label: 'Visual engine: GLSL shader core', check: MD.engine === 'shader', fn: () => setVisualEngine('shader') },
     '-',
     { label: 'Random preset / shader', disabled: MD.engine === 'shader' ? !MD.shader : !MD.vis, fn: () => visualRandomPreset() },
     { label: 'Change preset every 20 s', check: MD.auto, fn: () => $('#md-auto').click() },
-    '-',
-    { label: `Local .milk presets (${MD.localCount}${MD.quarantined ? `, ${MD.quarantined} quarantined` : ''})`, disabled: true },
-    { label: 'Open local .milk preset folder', fn: () => window.desktop?.milkdrop?.('open-folder') },
-    { label: 'Rescan local .milk presets', fn: () => loadLocalMilkdropPresets(true) },
+    { label: 'MilkDrop: show lyrics', check: VL.on, fn: () => setVisLyrics(!VL.on) },
+    ...(YT.on ? [{ label: 'MilkDrop: show comments', check: typeof CHAT !== 'undefined' && CHAT.mdOn, fn: () => typeof setMdComments === 'function' && setMdComments(!CHAT.mdOn) }] : []),
+    { label: 'MilkDrop presets', sub: [
+      { label: 'Get more presets...', fn: getPresets },
+      { label: 'Load a preset file (.json)...', fn: mdPickFiles },
+      { label: 'Open the presets folder', fn: () => window.desktop?.presets?.('folder') },
+      '-',
+      { label: `Only my presets (${new Set([...MD.mine, ...MD.local]).size})`, check: MD.onlyMine, disabled: !MD.mine.size && !MD.local.size && !MD.onlyMine, fn: () => mdOnlyMine(!MD.onlyMine) },
+      { label: `Only my favorites (${favs.length})`, check: MD.onlyFavs, disabled: !favs.length && !MD.onlyFavs, fn: () => mdOnlyFavs(!MD.onlyFavs) },
+      cur && (isFav ? { label: `Remove "${cur}" from favorites`, key: 'F', disabled: !MD.vis, fn: () => mdFav(cur, false) }
+        : { label: `Add "${cur}" to favorites`, key: 'F', disabled: !MD.vis, fn: () => mdFav(cur, true) }),
+      { label: `Favorites (${favs.length})`, disabled: !favs.length, sub: favs.map(n => ({ label: n, check: n === cur, fn: () => mdGoTo(n) })) },
+      '-',
+      MD.mine.has(cur) && { label: `Remove "${cur}"...`, fn: mdRemove },
+      '-',
+      { label: `Local .milk presets (${MD.localCount}${MD.quarantined ? `, ${MD.quarantined} quarantined` : ''})`, disabled: true },
+      { label: 'Open local .milk preset folder', fn: () => window.desktop?.milkdrop?.('open-folder') },
+      { label: 'Rescan local .milk presets', fn: () => loadLocalMilkdropPresets(true) },
+    ].filter(Boolean) },
   ];
   if (MD.engine === 'shader') items.push('-',
     { label: 'Shader speed -', disabled: !MD.shader, fn: () => shaderAdjust('speed', -0.1) },
@@ -4328,12 +5311,22 @@ function mdPresetItems() {
   return items;
 }
 function setupMilkdrop() {
+  mdLoadMine();
+  addEventListener('drop', e => {
+    const fs = [...(e.dataTransfer?.files || [])].filter(f => /\.(json|milk)$/i.test(f.name)); if (!fs.length) return;
+    e.preventDefault(); e.stopPropagation(); mdAddFiles(fs);
+  }, true);
   // it was open: open it again (after switching between Spotify and YouTube Music, or a restart)
   if (LS.get('shown', {}).md) { winEl('md').classList.add('hidden'); setTimeout(() => toggleMilkdrop(true), 0); }
   $('#md-prev').onclick = () => visualPreset((MD.engine === 'shader' ? MD.shaderIdx : MD.idx) - 1);
   $('#md-next').onclick = () => visualPreset((MD.engine === 'shader' ? MD.shaderIdx : MD.idx) + 1);
   $('#md-rand').onclick = () => visualRandomPreset();
   $('#md-auto').classList.toggle('on', MD.auto);
+  $('#md-lyrics').classList.toggle('on', VL.on);
+  $('#md-lyrics').onclick = () => setVisLyrics(!VL.on);
+  $('#md-fav').onclick = () => mdFav();
+  $('#md-favs').onclick = mdFavMenu;
+  mdFavMark();
   $('#md-auto').onclick = () => { MD.auto = !MD.auto; LS.set('mdAuto', MD.auto); $('#md-auto').classList.toggle('on', MD.auto); MD.autoAt = performance.now(); };
   $('#md-engine').onclick = () => setVisualEngine(MD.engine === 'shader' ? 'milkdrop' : 'shader');
   updateVisualEngineButton();
@@ -4369,7 +5362,21 @@ function setOnTop(on) {
 /* ------------------------------------------------------------------ Up Next (Spotify's queue)
    Loaded once per song change (and when the window opens or you press RELOAD), so it costs
    Spotify's rate limits almost nothing. */
-const UPN = { items: [], timer: 0, loading: false, at: 0 };
+const UPN = { items: [], timer: 0, loading: false, at: 0, loadTimer: 0, loadStep: 0 };
+const UPN_LOAD_FRAMES = ['Loading.', 'Loading. .', 'Loading. . .'];
+function upnStopAnim() { if (UPN.loadTimer) { clearInterval(UPN.loadTimer); UPN.loadTimer = 0; } }
+function upnStartAnim() {
+  if (UPN.loadTimer) return;
+  UPN.loadStep = 0;
+  const tick = () => {
+    const el = $('#upn-list .upn-loading');
+    if (!el || UPN.items.length || (!UPN.loading && !RADIO.busy)) { upnStopAnim(); return; }
+    el.textContent = UPN_LOAD_FRAMES[UPN.loadStep % UPN_LOAD_FRAMES.length];
+    UPN.loadStep++;
+  };
+  tick();
+  UPN.loadTimer = setInterval(tick, 450);
+}
 function upNextSoon(ms = 1200) { clearTimeout(UPN.timer); UPN.timer = setTimeout(loadUpNext, ms); }
 /* What plays next, worked out here when the song is from Soranix's playlist (or a mix) and
    shuffle is off: your queued songs first, then the rest of the list. No request needed.
@@ -4398,6 +5405,7 @@ async function loadUpNext(fromSpotify = false) {
   }
   if (pausedFor('/me/player/queue') > 0) return; // Spotify asked us to wait
   UPN.loading = true;
+  if (!UPN.items.length) renderUpNext();
   try {
     const j = await api('/me/player/queue');
     // Spotify pads its queue by repeating songs (short list, repeat on), so show each song once,
@@ -4423,10 +5431,17 @@ async function loadUpNext(fromSpotify = false) {
 function renderUpNext() {
   const box = $('#upn-list');
   // (still connecting at start: nothing yet, rather than a "connect" message for a moment)
-  if (!S.me && !YT.on) { box.innerHTML = LS.get('token') ? '' : '<div class="upn-empty">Connect Spotify to see what plays next.</div>'; setPx($('#upn-count'), ''); return; }
+  if (!S.me && !YT.on) { upnStopAnim(); box.innerHTML = (LS.get('token') || LS.get('spFree', false)) ? '' : '<div class="upn-empty">Connect Spotify to see what plays next.</div>'; setPx($('#upn-count'), ''); return; }
+  if (!UPN.items.length && (UPN.loading || RADIO.busy)) {
+    box.innerHTML = '<div class="upn-empty upn-loading">Loading.</div>';
+    setPx($('#upn-count'), 'LOADING');
+    upnStartAnim();
+    return;
+  }
+  upnStopAnim();
   if (!UPN.items.length) { box.innerHTML = '<div class="upn-empty">Nothing coming up yet.<br>Play something, or right-click a song &gt; Add to queue.</div>'; setPx($('#upn-count'), '0 NEXT'); return; }
   box.innerHTML = UPN.items.map((t, i) =>
-    `<div class="upn-row" data-i="${i}" title="${esc(t.artist)} - ${esc(t.name)}">` +
+    `<div class="upn-row" draggable="true" data-i="${i}" title="${esc(t.artist)} - ${esc(t.name)}">` +
     (t.img ? `<img src="${esc(t.img)}" alt="" loading="lazy">` : '<span class="upn-noimg">\u266A</span>') +
     `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmt(t.dur)}</span></div>`).join('');
   setPx($('#upn-count'), `${UPN.items.length} NEXT`);
@@ -4495,7 +5510,7 @@ function renderQueue() {
   }
   const total = QU.items.reduce((a, t) => a + (t.dur || 0), 0);
   box.innerHTML = QU.items.map((t, i) =>
-    `<div class="upn-row" data-i="${i}" title="${esc(t.artist)} - ${esc(t.name)}">` +
+    `<div class="upn-row" draggable="true" data-i="${i}" title="${esc(t.artist)} - ${esc(t.name)}">` +
     (t.img ? `<img src="${esc(t.img)}" alt="" loading="lazy">` : '<span class="upn-noimg">\u266A</span>') +
     `<span class="t">${i + 1}. ${esc(t.artist)} - ${esc(t.name)}</span><span class="d">${fmt(t.dur)}</span></div>`).join('');
   setPx($('#qu-count'), `${QU.items.length} QUEUED ${fmt(total)}`);
@@ -4536,6 +5551,335 @@ function setupQueueWin() {
   renderQueue();
   // was open last time: opened again once the monitors are known (where it was, on its own monitor)
   if (LS.get('shown', {}).qu) { winEl('qu').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleQueueWin(true)); }
+}
+
+/* ------------------------------------------------------------------ Visualizer window
+   A big analyser in its own window, in several looks: Prev / Next / Random, a click on it (next
+   look) or right-click (pick one; or a new look with every song). It reads the same sound as the
+   main window's small one (the PC's sound, analysed here: no requests), and moves with the
+   simulated beat when that sound isn't available. Drawn only while the window is open. */
+const VZ_STYLES = [['fire', 'Fire bars'], ['silver', 'Silver bars'], ['mirror', 'Mirror glow'], ['scope', 'Scope'],
+  ['waterfall', 'Waterfall'], ['circle', 'Circle'], ['classic', 'Classic bars'],
+  ['rainbow', 'Rainbow bars'], ['neon', 'Neon mirror'], ['leds', 'LED dots'], ['line', 'Spectrum line'], ['stars', 'Starfield'],
+  ['tunnel', 'Tunnel'], ['ring', 'Ring wave'], ['phase', 'Phase scope'], ['fountain', 'Fountain'], ['plasma', 'Plasma']];
+const VZ = { style: LS.get('vzStyle', 0) % VZ_STYLES.length, auto: LS.get('vzAuto', false), bars: [], peaks: [], peakV: [],
+  sim: [...Array(128)].map(() => Math.random() * 6.28), lastUri: null, idle: false, key: '', fx: {} };
+const vzPlaying = () => !!(S.track && !S.paused && !S.stopped);
+/* n bands, bass on the left, 0..1 */
+function vzBands(n) {
+  const out = new Float32Array(n);
+  if (!vzPlaying()) return out;
+  if (audioLive()) {
+    AUD.an.getByteFrequencyData(AUD.freq);
+    const bins = AUD.freq.length, lo = 2, hi = Math.floor(bins * 0.72);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(lo * Math.pow(hi / lo, i / n)), b = Math.max(a + 1, Math.floor(lo * Math.pow(hi / lo, (i + 1) / n)));
+      let m = 0; for (let k = a; k < b; k++) m = Math.max(m, AUD.freq[k]);
+      out[i] = Math.min(1, Math.max(0, (m - 20) / 215));
+    }
+    return out;
+  }
+  const t = performance.now() / 1000, beat = Math.exp(-((t * 1000) % 500) / 110);
+  for (let i = 0; i < n; i++) {
+    const bass = 1 - i / (n * 1.15);
+    const v = (0.33 + 0.28 * Math.sin(t * (2 + (i % 19) * 0.37) + VZ.sim[i % 128]) + 0.22 * Math.random()) * (0.5 + 0.5 * bass) + beat * bass * 0.45;
+    out[i] = Math.min(1, Math.max(0, v));
+  }
+  return out;
+}
+/* bars jump up and fall back gently; peaks stay a moment, then drop */
+function vzStep(n, fall = 0.035) {
+  if (VZ.bars.length !== n) { VZ.bars = new Array(n).fill(0); VZ.peaks = new Array(n).fill(0); VZ.peakV = new Array(n).fill(0); }
+  const b = vzBands(n);
+  for (let i = 0; i < n; i++) {
+    VZ.bars[i] = b[i] > VZ.bars[i] ? b[i] : Math.max(0, VZ.bars[i] - fall);
+    if (VZ.bars[i] >= VZ.peaks[i]) { VZ.peaks[i] = VZ.bars[i]; VZ.peakV[i] = -0.012; }
+    else { VZ.peakV[i] += 0.0016; VZ.peaks[i] = Math.max(0, VZ.peaks[i] - Math.max(0, VZ.peakV[i])); }
+  }
+  return VZ.bars;
+}
+/* how loud overall, and in the bass (0..1), for the looks that aren't bars */
+function vzLevel() { const b = vzStep(32, 0.04); let s = 0; for (const v of b) s += v; return { lvl: s / b.length, bass: (b[0] + b[1] + b[2] + b[3]) / 4 }; }
+/* the sound's wave, -1..1 (simulated when it isn't heard) */
+function vzWave(n) {
+  const out = new Float32Array(n);
+  if (!vzPlaying()) return out;
+  if (audioLive()) { for (let x = 0; x < n; x++) out[x] = (AUD.time[Math.floor(x / n * AUD.time.length)] - 128) / 128; return out; }
+  const t = performance.now() / 1000;
+  for (let x = 0; x < n; x++) out[x] = Math.sin(x * 0.09 + t * 9) * 0.4 + Math.sin(x * 0.023 - t * 4) * 0.3 + (Math.random() - 0.5) * 0.12;
+  return out;
+}
+const vzLin = (c, y0, y1, stops) => { const g = c.createLinearGradient(0, y0, 0, y1); stops.forEach(([o, col]) => g.addColorStop(o, col)); return g; };
+const VZ_DRAW = {
+  fire(c, W, H, d) {
+    c.fillStyle = '#050302'; c.fillRect(0, 0, W, H);
+    const bw = Math.max(3, Math.round(5 * d)), n = Math.floor(W / bw), bars = vzStep(n);
+    c.fillStyle = vzLin(c, H, 0, [[0, '#7a0000'], [0.35, '#e03000'], [0.7, '#ff9a00'], [1, '#ffe85a']]);
+    for (let i = 0; i < n; i++) { const h = Math.round(bars[i] * (H - 2)); if (h) c.fillRect(i * bw, H - h, bw - Math.max(1, Math.round(d)), h); }
+    c.fillStyle = '#fff6c8';
+    for (let i = 0; i < n; i++) if (VZ.peaks[i] > 0.02) c.fillRect(i * bw, H - 1 - Math.round(VZ.peaks[i] * (H - 2)), bw - Math.max(1, Math.round(d)), Math.max(1, Math.round(d)));
+  },
+  silver(c, W, H, d) {
+    c.fillStyle = vzLin(c, 0, H, [[0, '#1c1c1c'], [1, '#050505']]); c.fillRect(0, 0, W, H);
+    const bw = Math.max(2, Math.round(3 * d)), n = Math.floor(W / bw), bars = vzStep(n, 0.03);
+    c.fillStyle = vzLin(c, H, 0, [[0, '#3a3a3a'], [0.6, '#b8b8b8'], [1, '#ffffff']]);
+    const gap = Math.max(1, Math.round(d * 0.7));
+    for (let i = 0; i < n; i++) { const h = Math.round(bars[i] * (H - 3)); if (h) c.fillRect(i * bw, H - h, bw - gap, h); }
+    c.fillStyle = '#ffffff';
+    for (let i = 0; i < n; i++) if (VZ.peaks[i] > 0.02) c.fillRect(i * bw, H - 2 - Math.round(VZ.peaks[i] * (H - 3)), bw - gap, Math.max(1, Math.round(d)));
+  },
+  mirror(c, W, H, d) {
+    c.fillStyle = vzLin(c, 0, H, [[0, '#2b1450'], [0.62, '#1a0c33'], [1, '#0c0618']]); c.fillRect(0, 0, W, H);
+    const n = Math.max(24, Math.floor(W / (3 * d))), bars = vzStep(n, 0.03), base = Math.round(H * 0.66), step = W / (n - 1);
+    const shape = (k, s) => { c.beginPath(); c.moveTo(0, base); for (let i = 0; i < n; i++) c.lineTo(i * step, base - k * bars[i] * base * s); c.lineTo(W, base); c.closePath(); };
+    c.save();
+    c.shadowColor = '#40ffd0'; c.shadowBlur = 10 * d;
+    c.fillStyle = vzLin(c, base, 0, [[0, '#20c0a0'], [0.5, '#60ffe0'], [1, '#ffffff']]);
+    shape(1, 0.95); c.fill();
+    c.restore();
+    c.globalAlpha = 0.35; c.fillStyle = vzLin(c, base, H, [[0, '#40e0c0'], [1, '#40e0c000']]);
+    shape(-1, (H - base) / base * 0.9); c.fill(); c.globalAlpha = 1;
+    c.fillStyle = '#c8fff0'; c.fillRect(0, base, W, Math.max(1, Math.round(d)));
+  },
+  scope(c, W, H, d) {
+    c.fillStyle = '#020a04'; c.fillRect(0, 0, W, H);
+    c.fillStyle = '#0a2a12';
+    for (let x = 0; x < W; x += Math.round(16 * d)) c.fillRect(x, 0, 1, H);
+    for (let y = H / 2 % Math.round(16 * d); y < H; y += Math.round(16 * d)) c.fillRect(0, Math.round(y), W, 1);
+    const n = Math.max(64, Math.floor(W / d)), w = vzWave(n);
+    c.save(); c.strokeStyle = '#5cff7a'; c.lineWidth = Math.max(1, 1.3 * d); c.shadowColor = '#00ff40'; c.shadowBlur = 8 * d;
+    c.beginPath();
+    for (let i = 0; i < n; i++) { const x = i / (n - 1) * W, y = H / 2 + w[i] * (H / 2 - 3 * d); i ? c.lineTo(x, y) : c.moveTo(x, y); }
+    c.stroke(); c.restore();
+  },
+  waterfall(c, W, H, d, fresh) {
+    // a new column on the right each frame, the rest slides left (loud = bright)
+    if (fresh) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
+    const s = Math.max(1, Math.round(2 * d)), n = Math.max(32, Math.floor(H / Math.max(2, Math.round(2 * d)))), b = vzBands(n);
+    c.drawImage(c.canvas, -s, 0);
+    const bh = H / n;
+    for (let i = 0; i < n; i++) {
+      const v = b[i], y = H - (i + 1) * bh;
+      c.fillStyle = v < 0.02 ? '#000' : `hsl(${Math.round(250 - v * 250)},100%,${Math.round(8 + v * 52)}%)`;
+      c.fillRect(W - s, Math.floor(y), s, Math.ceil(bh));
+    }
+  },
+  circle(c, W, H, d) {
+    c.fillStyle = '#04040c'; c.fillRect(0, 0, W, H);
+    const n = 64, bars = vzStep(n, 0.03), cx = W / 2, cy = H / 2, m = Math.min(W, H), r0 = m * 0.2, len = m * 0.28;
+    const rot = performance.now() / 9000;
+    c.lineWidth = Math.max(1.5, (2 * Math.PI * r0 / n) * 0.55); c.lineCap = 'round';
+    for (let i = 0; i < n; i++) {
+      const k = i < n / 2 ? i : n - 1 - i, v = bars[k * 2 % n] || bars[k], a = rot + i / n * Math.PI * 2;
+      c.strokeStyle = `hsl(${Math.round(i / n * 360 + rot * 60) % 360},90%,${Math.round(45 + v * 25)}%)`;
+      c.beginPath(); c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      c.lineTo(cx + Math.cos(a) * (r0 + 2 + v * len), cy + Math.sin(a) * (r0 + 2 + v * len)); c.stroke();
+    }
+    const avg = bars.reduce((x, y) => x + y, 0) / n;
+    c.fillStyle = `rgba(255,255,255,${0.06 + avg * 0.25})`; c.beginPath(); c.arc(cx, cy, r0 * (0.7 + avg * 0.25), 0, Math.PI * 2); c.fill();
+  },
+  classic(c, W, H, d) {
+    // the main window's analyser, big: the skin's own analyser colours when it has them
+    const v = SKIN.on && SKIN.vis?.length >= 24 ? SKIN.vis : null;
+    c.fillStyle = v ? v[0] : '#000'; c.fillRect(0, 0, W, H);
+    const px = Math.max(2, Math.round(2 * d)), bw = px * 4, n = Math.floor(W / bw), bars = vzStep(n);
+    const rows = Math.floor(H / px);
+    const col = f => v ? v[2 + Math.min(15, Math.floor((1 - f) * 16))] : f > 0.8 ? '#e02000' : f > 0.55 ? '#e0c000' : '#00c000';
+    for (let i = 0; i < n; i++) {
+      const h = Math.round(bars[i] * rows);
+      for (let y = 0; y < h; y++) { c.fillStyle = col(y / rows); c.fillRect(i * bw, H - (y + 1) * px, bw - px, px); }
+      if (VZ.peaks[i] > 0.02) { c.fillStyle = v ? v[23] : '#a8a8c8'; c.fillRect(i * bw, H - (Math.round(VZ.peaks[i] * rows) + 1) * px, bw - px, px); }
+    }
+  },
+  // ---- more looks
+  rainbow(c, W, H, d) {
+    c.fillStyle = '#050508'; c.fillRect(0, 0, W, H);
+    const bw = Math.max(3, Math.round(4 * d)), n = Math.floor(W / bw), bars = vzStep(n), gap = Math.max(1, Math.round(d)), hue = performance.now() / 40;
+    for (let i = 0; i < n; i++) {
+      const h = Math.round(bars[i] * (H - 2)), col = `hsl(${Math.round(i / n * 300 + hue) % 360},95%,55%)`;
+      if (h) { c.fillStyle = col; c.fillRect(i * bw, H - h, bw - gap, h); }
+      if (VZ.peaks[i] > 0.02) { c.fillStyle = '#fff'; c.fillRect(i * bw, H - 1 - Math.round(VZ.peaks[i] * (H - 2)), bw - gap, gap); }
+    }
+  },
+  neon(c, W, H, d) {
+    // bars grow both ways from the middle line
+    c.fillStyle = '#07020c'; c.fillRect(0, 0, W, H);
+    const bw = Math.max(3, Math.round(4 * d)), n = Math.floor(W / bw), bars = vzStep(n, 0.03), mid = H / 2, gap = Math.max(1, Math.round(d));
+    c.save(); c.shadowColor = '#ff3ad8'; c.shadowBlur = 8 * d;
+    c.fillStyle = vzLin(c, 0, H, [[0, '#ff4fd8'], [0.5, '#7af0ff'], [1, '#ff4fd8']]);
+    for (let i = 0; i < n; i++) { const h = Math.max(gap, Math.round(bars[i] * (mid - 2 * d))); c.fillRect(i * bw, mid - h, bw - gap, h * 2); }
+    c.restore();
+  },
+  leds(c, W, H, d) {
+    c.fillStyle = '#060606'; c.fillRect(0, 0, W, H);
+    const cell = Math.max(4, Math.round(6 * d)), cols = Math.floor(W / cell), rows = Math.floor(H / cell), bars = vzStep(cols), rad = cell * 0.36;
+    const ox = (W - cols * cell) / 2 + cell / 2, oy = H - (H - rows * cell) / 2 - cell / 2;
+    for (let i = 0; i < cols; i++) {
+      const lit = Math.round(bars[i] * rows), pk = Math.round(VZ.peaks[i] * rows);
+      for (let r = 0; r < rows; r++) {
+        const f = r / rows, on = r < lit || (r === pk - 1 && pk > 1);
+        c.fillStyle = on ? (f > 0.78 ? '#ff3a2a' : f > 0.5 ? '#ffd02a' : '#3aff5a') : '#18201a';
+        c.beginPath(); c.arc(ox + i * cell, oy - r * cell, rad, 0, Math.PI * 2); c.fill();
+      }
+    }
+  },
+  line(c, W, H, d) {
+    c.fillStyle = '#04060c'; c.fillRect(0, 0, W, H);
+    const n = Math.max(24, Math.floor(W / (6 * d))), bars = vzStep(n, 0.025), step = W / (n - 1);
+    const y = i => H - 2 * d - bars[i] * (H - 6 * d);
+    const path = () => { c.beginPath(); c.moveTo(0, y(0)); for (let i = 1; i < n; i++) { const xm = (i - 0.5) * step; c.quadraticCurveTo((i - 1) * step, y(i - 1), xm, (y(i - 1) + y(i)) / 2); } c.lineTo(W, y(n - 1)); };
+    const g = c.createLinearGradient(0, 0, W, 0);
+    [[0, '#ff3a3a'], [0.25, '#ffd23a'], [0.5, '#3aff8a'], [0.75, '#3ab4ff'], [1, '#c43aff']].forEach(([o, col]) => g.addColorStop(o, col));
+    path(); c.lineTo(W, H); c.lineTo(0, H); c.closePath(); c.globalAlpha = 0.25; c.fillStyle = g; c.fill(); c.globalAlpha = 1;
+    c.save(); c.shadowColor = '#ffffff'; c.shadowBlur = 6 * d; path(); c.strokeStyle = g; c.lineWidth = Math.max(1.5, 1.6 * d); c.stroke(); c.restore();
+  },
+  stars(c, W, H, d, fresh) {
+    const fx = VZ.fx, { lvl, bass } = vzLevel();
+    if (fresh || !fx.stars) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); fx.stars = [...Array(260)].map(() => ({ x: Math.random() * 2 - 1, y: Math.random() * 2 - 1, z: Math.random() })); }
+    c.fillStyle = 'rgba(0,0,8,0.35)'; c.fillRect(0, 0, W, H);
+    const cx = W / 2, cy = H / 2, sp = vzPlaying() ? 0.006 + bass * 0.045 + lvl * 0.01 : 0;
+    for (const s of fx.stars) {
+      s.z -= sp;
+      if (s.z <= 0.02) { s.x = Math.random() * 2 - 1; s.y = Math.random() * 2 - 1; s.z = 1; }
+      const px = cx + s.x / s.z * cx, py = cy + s.y / s.z * cy;
+      if (px < 0 || px > W || py < 0 || py > H) { s.z = 1; continue; }
+      const k = 1 - s.z, sz = Math.max(1, k * 3.4 * d);
+      c.fillStyle = `rgba(${200 + Math.round(55 * k)},${210 + Math.round(45 * k)},255,${0.5 + k * 0.5})`;
+      c.fillRect(px, py, sz, sz);
+    }
+  },
+  tunnel(c, W, H, d, fresh) {
+    const fx = VZ.fx, { lvl, bass } = vzLevel(), bars = VZ.bars;
+    if (fresh) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
+    c.fillStyle = 'rgba(0,0,0,0.3)'; c.fillRect(0, 0, W, H);
+    fx.ph = (fx.ph || 0) + (vzPlaying() ? 0.012 + lvl * 0.05 : 0);
+    const cx = W / 2, cy = H / 2, R = Math.hypot(cx, cy), K = 14;
+    c.lineWidth = Math.max(1, (1 + bass * 3) * d);
+    for (let k = 0; k < K; k++) {
+      const f = ((k + fx.ph * 4) % K) / K, r = f * f * R;
+      if (r < 2) continue;
+      c.strokeStyle = `hsla(${Math.round(k * 26 + fx.ph * 90) % 360},90%,${55 + Math.round(lvl * 20)}%,${Math.min(1, f * 1.6)})`;
+      c.beginPath();
+      for (let a = 0; a <= 48; a++) {
+        const t = a / 48 * Math.PI * 2, wob = 1 + (bars[Math.floor((a % 48) / 48 * bars.length)] || 0) * 0.18 * f;
+        const x = cx + Math.cos(t) * r * wob * (W / H > 1 ? 1.25 : 1), y = cy + Math.sin(t) * r * wob;
+        a ? c.lineTo(x, y) : c.moveTo(x, y);
+      }
+      c.stroke();
+    }
+  },
+  ring(c, W, H, d, fresh) {
+    // the wave, bent into a circle
+    if (fresh) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
+    c.fillStyle = 'rgba(2,0,10,0.28)'; c.fillRect(0, 0, W, H);
+    const n = 200, w = vzWave(n), cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.3, hue = (performance.now() / 30) % 360;
+    c.save(); c.shadowColor = `hsl(${hue},100%,60%)`; c.shadowBlur = 10 * d;
+    c.strokeStyle = `hsl(${hue},100%,70%)`; c.lineWidth = Math.max(1.5, 1.5 * d);
+    c.beginPath();
+    for (let i = 0; i <= n; i++) {
+      const t = i / n * Math.PI * 2, r = R * (1 + w[i % n] * 0.55);
+      const x = cx + Math.cos(t) * r, y = cy + Math.sin(t) * r;
+      i ? c.lineTo(x, y) : c.moveTo(x, y);
+    }
+    c.stroke(); c.restore();
+  },
+  phase(c, W, H, d, fresh) {
+    // the wave against itself a moment later: a spinning knot that grows with the sound
+    if (fresh) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
+    c.fillStyle = 'rgba(0,6,2,0.25)'; c.fillRect(0, 0, W, H);
+    const n = 512, w = vzWave(n), lag = 37, cx = W / 2, cy = H / 2, s = Math.min(W, H) * 0.46, rot = performance.now() / 4000;
+    const cs = Math.cos(rot), sn = Math.sin(rot);
+    c.save(); c.shadowColor = '#b6ff3a'; c.shadowBlur = 8 * d; c.strokeStyle = '#d8ff7a'; c.lineWidth = Math.max(1, 1.1 * d);
+    c.beginPath();
+    for (let i = 0; i + lag < n; i++) {
+      const a = w[i], b = w[i + lag], x = (a * cs - b * sn) * s, y = (a * sn + b * cs) * s;
+      i ? c.lineTo(cx + x * (W / H > 1 ? 1.3 : 1), cy + y) : c.moveTo(cx + x, cy + y);
+    }
+    c.stroke(); c.restore();
+  },
+  fountain(c, W, H, d, fresh) {
+    const fx = VZ.fx, bars = vzStep(32, 0.04);
+    if (fresh || !fx.ps) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); fx.ps = []; }
+    c.fillStyle = 'rgba(0,0,0,0.22)'; c.fillRect(0, 0, W, H);
+    if (vzPlaying()) for (let b = 0; b < 32; b++) {
+      const v = bars[b]; if (v < 0.15 || Math.random() > v) continue;
+      fx.ps.push({ x: (b + Math.random()) / 32 * W, y: H, vx: (Math.random() - 0.5) * 1.2 * d, vy: -(2 + v * v * 9) * d * Math.sqrt(H / (116 * d)), hue: Math.round(b / 32 * 280), life: 1 });
+    }
+    if (fx.ps.length > 900) fx.ps.splice(0, fx.ps.length - 900);
+    const g = 0.12 * d * Math.sqrt(H / (116 * d)), sz = Math.max(1.5, 1.6 * d);
+    fx.ps = fx.ps.filter(p => {
+      p.x += p.vx; p.y += p.vy; p.vy += g; p.life -= 0.008;
+      if (p.y > H + 2 || p.life <= 0) return false;
+      c.fillStyle = `hsla(${p.hue},100%,62%,${p.life})`; c.fillRect(p.x, p.y, sz, sz);
+      return true;
+    });
+  },
+  plasma(c, W, H, d) {
+    // soft moving colour, drawn small and stretched: faster and brighter with the music
+    const fx = VZ.fx, { lvl, bass } = vzLevel();
+    const w = 96, h = Math.max(24, Math.round(96 * H / W));
+    if (!fx.off || fx.off.height !== h) { fx.off = document.createElement('canvas'); fx.off.width = w; fx.off.height = h; fx.img = fx.off.getContext('2d').createImageData(w, h); }
+    fx.t = (fx.t || 0) + (vzPlaying() ? 0.02 + lvl * 0.09 : 0.004);
+    const t = fx.t, px = fx.img.data, br = 0.3 + lvl * 0.7, k = 1 + bass * 1.5;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const v = Math.sin(x * 0.11 * k + t) + Math.sin(y * 0.15 - t * 1.3) + Math.sin((x + y) * 0.07 + t * 0.7) + Math.sin(Math.hypot(x - w / 2, y - h / 2) * 0.16 - t * 1.7);
+      const i = (y * w + x) * 4;
+      px[i] = (128 + 127 * Math.sin(v * Math.PI + t)) * br;
+      px[i + 1] = (128 + 127 * Math.sin(v * Math.PI + t + 2.1)) * br;
+      px[i + 2] = (128 + 127 * Math.sin(v * Math.PI + t + 4.2)) * br;
+      px[i + 3] = 255;
+    }
+    fx.off.getContext('2d').putImageData(fx.img, 0, 0);
+    c.imageSmoothingEnabled = true; c.drawImage(fx.off, 0, 0, W, H);
+  },
+};
+function vzDraw() {
+  const w = winEl('vz'); if (w.classList.contains('shaded')) return;
+  const cv = $('#vz-cv'), r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  const W = Math.max(1, Math.round(r.width * d)), H = Math.max(1, Math.round(r.height * d));
+  let fresh = false;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; fresh = true; }
+  // a new look with every song (when asked)
+  const uri = S.track?.uri || '';
+  if (VZ.auto && VZ.lastUri != null && uri && uri !== VZ.lastUri) vzSet(vzRandom());
+  VZ.lastUri = uri;
+  const key = VZ_STYLES[VZ.style][0] + W + 'x' + H + (SKIN.on ? SKIN.name : '');
+  if (key !== VZ.key) { VZ.key = key; fresh = true; VZ.idle = false; }
+  // stopped and everything has fallen: drawn once, then left alone
+  const settled = !vzPlaying() && VZ.bars.every(b => b < 0.01) && VZ.peaks.every(p => p < 0.02);
+  if (settled && VZ.idle && !fresh) return;
+  VZ.idle = settled;
+  const c = cv.getContext('2d');
+  // (sizes in the looks are in the window's drawn pixels: screen pixels per drawn pixel)
+  const px = Math.max(1, d * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1));
+  VZ_DRAW[VZ_STYLES[VZ.style][0]](c, W, H, px, fresh);
+}
+const vzRandom = () => { let k; do k = Math.floor(Math.random() * VZ_STYLES.length); while (k === VZ.style && VZ_STYLES.length > 1); return k; };
+function vzSet(k) {
+  VZ.style = (k + VZ_STYLES.length) % VZ_STYLES.length; LS.set('vzStyle', VZ.style);
+  VZ.bars = []; VZ.peaks = []; VZ.key = ''; VZ.fx = {};
+  setPx($('#vz-name'), VZ_STYLES[VZ.style][1].toUpperCase());
+}
+function toggleVizWin(on = !isShown('vz')) {
+  showWin('vz', on);
+  if (!on) return;
+  const w = winEl('vz');
+  if (!wasMoved('vz')) placeFree(w); else fitOnScreen(w);
+}
+function setupVisualizer() {
+  setPx($('#vz-name'), VZ_STYLES[VZ.style][1].toUpperCase());
+  $('#vz-prev').onclick = () => vzSet(VZ.style - 1);
+  $('#vz-next').onclick = () => vzSet(VZ.style + 1);
+  $('#vz-rand').onclick = () => vzSet(vzRandom());
+  $('#vz-cv').onclick = () => vzSet(VZ.style + 1);
+  $('#vz-cv').addEventListener('contextmenu', e => openMenu(e, [
+    ...VZ_STYLES.map(([, name], i) => ({ label: name, check: i === VZ.style, fn: () => vzSet(i) })),
+    '-',
+    { label: 'New look with every song', check: VZ.auto, fn: () => { VZ.auto = !VZ.auto; LS.set('vzAuto', VZ.auto); } },
+    { label: 'Close', fn: () => toggleVizWin(false) },
+  ]));
+  // was open last time: opened again once the monitors are known
+  if (LS.get('shown', {}).vz) { winEl('vz').classList.add('hidden'); Promise.race([S.displaysReady, sleep(1500)]).then(() => toggleVizWin(true)); }
 }
 
 /* ------------------------------------------------------------------ equalizer
@@ -5098,17 +6442,41 @@ function visMenu(e) {
 async function showSongInfo() {
   const t = S.track;
   if (!t) return showMsg('NOTHING IS PLAYING', 1500);
+  // Local music file: show file path, format, bitrate, sample rate, and Show in folder
+  if (svcOfRow(t) === 'lf' && typeof lfSongInfo === 'function') return lfSongInfo(t);
+  // YouTube Music / SoundCloud: what the player knows (no requests), with the song's own link
+  if (svcOfRow(t) !== 'sp') {
+    const row = S.now.find(x => x.id === t.id) || QU.items.find(x => x.id === t.id) || t;
+    const svc = SVC_NAME[ROW_SVC[svcOfRow(t)]];
+    const link = await songLinkOf({ ...row, uri: t.uri, id: t.id }).catch(() => '');
+    const cover = (t.album?.images || []).reduce((m, i) => (!m || (i.width || 0) > (m.width || 0) ? i : m), null)?.url || row.imgLarge || row.img || '';
+    const album = (typeof row.album === 'string' ? row.album : row.album?.name) || t.album?.name || '';
+    const kind = svcOfRow(t) === 'yt' ? ({ OMV: 'Music video', UGC: 'Video', ATV: 'Song' }[String(row.mvt || '').replace('MUSIC_VIDEO_TYPE_', '')] || '') : (/ \(Go\+\)$/.test(row.name || '') ? 'Go+ song (30-second preview)' : 'Song');
+    const lines = [
+      t.name,
+      (t.artists || []).map(a => a.name).join(', ') || row.artist || '',
+      '',
+      album ? 'Album:      ' + album : null,
+      kind ? 'Type:       ' + kind : null,
+      'Length:     ' + fmt(t.duration_ms || row.dur || S.dur),
+      'Service:    ' + svc,
+      link ? 'Link:       ' + link : null,
+    ].filter(x => x !== null);
+    return winAlert(lines.join('\n'), { title: 'SONG INFO', ok: 'Close', cover, wide: true });
+  }
   const id = t.id || idOf(t.uri);
   let d = null;
   // a song's details never change: ask Spotify once, then keep them
   d = await DB.get('track:' + id);
   if (!d) {
     try {
-      const x = await api('/tracks/' + id);
-      const a = x.album || {};
-      d = { artists: (x.artists || []).map(r => ({ name: r.name })), track_number: x.track_number, disc_number: x.disc_number, duration_ms: x.duration_ms, explicit: x.explicit,
-        external_ids: { isrc: x.external_ids?.isrc }, album: { name: a.name, release_date: a.release_date, album_type: a.album_type, total_tracks: a.total_tracks, images: a.images } };
-      DB.set('track:' + id, d);
+      const x = await Promise.race([api('/tracks/' + id), sleep(180).then(() => null)]);
+      if (x) {
+        const a = x.album || {};
+        d = { artists: (x.artists || []).map(r => ({ name: r.name })), track_number: x.track_number, disc_number: x.disc_number, duration_ms: x.duration_ms, explicit: x.explicit,
+          external_ids: { isrc: x.external_ids?.isrc }, album: { name: a.name, release_date: a.release_date, album_type: a.album_type, total_tracks: a.total_tracks, images: a.images } };
+        DB.set('track:' + id, d);
+      }
     } catch (e) { /* show what the player already knows */ }
   }
   const al = d?.album || {};
@@ -5126,29 +6494,41 @@ async function showSongInfo() {
     'Explicit:   ' + (d ? (d.explicit ? 'Yes' : 'No') : '?'),
     d?.external_ids?.isrc ? 'ISRC:       ' + d.external_ids.isrc : null,
     'Spotify:    https://open.spotify.com/track/' + id,
+    typeof spfOn === 'function' && spfOn() ? 'Sound:      YouTube Music (Spotify Free)' : null,
   ].filter(x => x !== null);
   const cover = (al.images || t.album?.images || []).reduce((m, i) => (!m || (i.width || 0) > (m.width || 0) ? i : m), null)?.url || '';
+  if (typeof spfOn === 'function' && spfOn()) {
+    const pick = await winDialog({ message: lines.join('\n'), title: 'SONG INFO', ok: 'Wrong song? Pick another', cancel: 'Close', cover, wide: true });
+    if (pick && typeof spfPickMatch === 'function') spfPickMatch(t);
+    return;
+  }
   winAlert(lines.join('\n'), { title: 'SONG INFO', ok: 'Close', cover, wide: true });
 }
 function setupClutter() {
   const act = {
-    o: e => mainMenu(e),
+    o: e => optionsMenu(e),
     a: () => setOnTop(!LS.get('onTop', false)),
     i: () => showSongInfo(),
-    d: () => { const dbl = isDouble(); setZoom(crispZoom(dbl ? 1 : 2)); showMsg(dbl ? 'DOUBLESIZE: OFF' : 'DOUBLESIZE: ON'); },
+    d: () => toggleDouble(),
     v: e => visMenu(e),
   };
   $$('.clutter [data-cl]').forEach(el => {
-    el.addEventListener('click', e => { e.stopPropagation(); act[el.dataset.cl](e); });
-    el.addEventListener('mousedown', e => e.stopPropagation());
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      act[el.dataset.cl](e);
+    });
+    el.addEventListener('click', e => e.stopPropagation());
   });
   updateClutter();
 }
 
 /* ------------------------------------------------------------------ drag to reorder
    Press on a song and drag up or down: a green line shows where it will land. Works in the
-   Soranix playlist window and in Spotify playlists you made (saved to Spotify). */
-function enableReorder(box, rowSel, { canDrag = () => true, selected = () => [], onDrop, scroller = box }) {
+   Soranix playlist window, in Spotify playlists you made and in your SoundCloud playlists (saved
+   there). native: the rows are draggable (library songs can also be dropped on other windows),
+   so the browser's own drag is followed instead of the mouse. */
+function enableReorder(box, rowSel, { canDrag = () => true, selected = () => [], onDrop, scroller = box, native = false }) {
   let st = null;
   // the green line lives on top of everything (lists get redrawn, so it can't live inside them)
   const line = document.createElement('div'); line.className = 'drop-line'; line.hidden = true;
@@ -5167,6 +6547,37 @@ function enableReorder(box, rowSel, { canDrag = () => true, selected = () => [],
     Object.assign(line.style, { left: sr.left + 'px', width: sr.width + 'px', top: y + 'px' });
     line.hidden = false;
   };
+  const finish = done => {
+    const sel = selected(); const picked = sel.includes(done.i) ? sel.slice() : [done.i];
+    picked.sort((a, b) => a - b);
+    // dropping right where it already is changes nothing
+    const first = picked[0], last = picked[picked.length - 1];
+    if (picked.length === last - first + 1 && done.gap >= first && done.gap <= last + 1) return;
+    onDrop(picked, done.gap);
+  };
+  if (native) {
+    let nd = null;
+    box.addEventListener('dragstart', e => {
+      const row = e.target.closest(rowSel);
+      nd = row && !e.shiftKey && !e.ctrlKey && canDrag() ? { i: +row.dataset.i, gap: null } : null;
+    });
+    scroller.addEventListener('dragover', e => {
+      if (!nd) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      const sr = scroller.getBoundingClientRect();
+      if (e.clientY < sr.top + 24) scroller.scrollTop -= 12; else if (e.clientY > sr.bottom - 24) scroller.scrollTop += 12;
+      nd.gap = gapAt(e.clientY); showLine(nd.gap);
+    });
+    scroller.addEventListener('dragleave', e => { if (nd && !scroller.contains(e.relatedTarget)) { line.hidden = true; nd.gap = null; } });
+    scroller.addEventListener('drop', e => {
+      if (!nd) return;
+      e.preventDefault(); e.stopPropagation();
+      const done = nd; nd = null; line.hidden = true;
+      if (done.gap != null) finish(done);
+    });
+    addEventListener('dragend', () => { nd = null; line.hidden = true; });
+    return;
+  }
   box.addEventListener('pointerdown', e => {
     const row = e.target.closest(rowSel);
     if (!row || e.button !== 0 || e.shiftKey || e.ctrlKey || !canDrag()) return;
@@ -5184,13 +6595,8 @@ function enableReorder(box, rowSel, { canDrag = () => true, selected = () => [],
     if (!st) return;
     const done = st; st = null; line.hidden = true; document.body.classList.remove('dragging');
     if (!done.on || done.gap == null) return;
-    const sel = selected(); const picked = sel.includes(done.i) ? sel.slice() : [done.i];
-    picked.sort((a, b) => a - b);
-    // dropping right where it already is changes nothing
-    const first = picked[0], last = picked[picked.length - 1];
-    if (picked.length === last - first + 1 && done.gap >= first && done.gap <= last + 1) return;
     box.addEventListener('click', ev => ev.stopPropagation(), { capture: true, once: true }); // no click after a drag
-    onDrop(picked, done.gap);
+    finish(done);
   };
   addEventListener('pointermove', move); addEventListener('pointerup', up);
 }
@@ -5213,6 +6619,18 @@ function setupReorder() {
       showMsg(idx.length > 1 ? `MOVED ${idx.length} SONGS` : 'MOVED: ' + S.pl[at].name.toUpperCase(), 1500);
     },
   });
+  // My playlists window: drag songs up and down to reorder
+  enableReorder($('#mx-songs'), '.mx-song', {
+    canDrag: () => !!mixById(MXV.sel),
+    selected: () => (MXV.song >= 0 ? [MXV.song] : []),
+    onDrop: (idx, gap) => {
+      const l = mixById(MXV.sel); if (!l) return;
+      const { list, at } = moveBlock(l.songs, idx, gap);
+      l.songs = list; MXV.song = at;
+      mixSave(); renderMyLists();
+      showMsg('MOVED: ' + l.songs[at].name.toUpperCase(), 1500);
+    },
+  });
   // Spotify playlists you made: reorder on Spotify too
   const ownPl = () => {
     const v = L.view; if (!v?.node?.startsWith('pl:') || v.kind !== 'track') return null;
@@ -5220,25 +6638,38 @@ function setupReorder() {
     return p && S.me && (p.ownerId === S.me.id || p.collab) ? p : null;
   };
   enableReorder($('#grid tbody'), 'tr[data-i]', {
-    scroller: $('.tablewrap'),
-    canDrag: () => !!ownPl() && !L.view.filter && L.view.rows.every(r => r.pos != null),
+    scroller: $('.tablewrap'), native: true,
+    canDrag: () => L.view?.kind === 'track' && !L.view.filter &&
+      (YT.on ? !!scOpenOwn() && L.view.rows.every(r => r.id) : !!ownPl() && L.view.rows.every(r => r.pos != null)),
     selected: () => [...L.sel],
     onDrop: async (idx, gap) => {
+      if (YT.on) return scDropSongs(idx, gap);
       const p = ownPl(), v = L.view; if (!p) return;
       // Spotify moves one continuous run of songs at a time
       const run = idx.every((x, k) => k === 0 || x === idx[k - 1] + 1) ? idx : [idx[0]];
       const rows = v.rows;
+      const prevRows = rows.slice();
+      const prevSel = new Set(L.sel);
       const from = rows[run[0]].pos;
       const before = gap < rows.length ? rows[gap].pos : rows[rows.length - 1].pos + 1;
+      const free = typeof spfOn === 'function' && spfOn();
+      const movedUids = free ? run.map(i => rows[i]?.uid).filter(Boolean) : [];
+      const newPosition = free ? (gap === 0 ? { moveType: 'TOP_OF_PLAYLIST', fromUid: null } : gap >= rows.length ? { moveType: 'BOTTOM_OF_PLAYLIST', fromUid: null } : { moveType: 'BEFORE_UID', fromUid: rows[gap]?.uid || null }) : null;
       const { list, at } = moveBlock(rows, run, gap);
       v.rows = list; L.sel = new Set(run.map((_, k) => at + k)); renderView(); // show it right away
       await act('Reorder playlist', async () => {
-        const r = await api(`/playlists/${p.id}/items`, { method: 'PUT', body: { range_start: from, insert_before: before, range_length: run.length } });
-        // positions follow the new order; keep Spotify's new version stamp so the saved copy stays valid
-        v.rows.forEach((row, k) => { row.pos = k; });
-        if (r?.snapshot_id) { updatePlaylistLocal(p, { snapshot: r.snapshot_id }); DB.set('pl:' + p.id, { snapshot: r.snapshot_id, at: Date.now(), rows: v.rows, next: v.next || null }); }
-        else DB.del('pl:' + p.id);
-        showMsg('PLAYLIST ORDER SAVED TO SPOTIFY', 1500);
+        try {
+          const body = { range_start: from, insert_before: before, range_length: run.length, ...(free ? { _uids: movedUids, _newPosition: newPosition } : {}) };
+          const r = await api(`/playlists/${p.id}/items`, { method: 'PUT', body });
+          // positions follow the new order; keep Spotify's new version stamp so the saved copy stays valid
+          v.rows.forEach((row, k) => { row.pos = k; });
+          if (r?.snapshot_id) { updatePlaylistLocal(p, { snapshot: r.snapshot_id }); DB.set('pl:' + p.id, { snapshot: r.snapshot_id, at: Date.now(), rows: v.rows, next: v.next || null }); }
+          else DB.del('pl:' + p.id);
+          showMsg('PLAYLIST ORDER SAVED TO SPOTIFY', 1500);
+        } catch (err) {
+          v.rows = prevRows; L.sel = prevSel; renderView();
+          throw err;
+        }
       });
     },
   });
@@ -5253,6 +6684,7 @@ function listSearchable(v) {
 const norm = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function doSearch() {
   const q = $('#q').value;
+  if (typeof locOn === 'function' && locOn()) return lfSearch(q);
   if (listSearchable(L.view)) return filterView(q);
   if (YT.on) return ytSearch(q);
   runSearch(q);
@@ -5306,24 +6738,7 @@ const DB = (() => {
     r.onsuccess = () => res({ db: r.result, fresh }); r.onerror = () => rej(r.error);
   });
   const open = () => (opening ??= (async () => {
-    const { db, fresh } = await openDb('soranix');
-    // the app used to be called Winampify: bring its saved copies over once (no requests)
-    if (fresh && ((await indexedDB.databases?.()) || []).some(d => d.name === 'winampify')) {
-      try {
-        const { db: old } = await openDb('winampify');
-        const all = await new Promise((res, rej) => {
-          const out = [], c = old.transaction('kv').objectStore('kv').openCursor();
-          c.onsuccess = () => { const cur = c.result; if (cur) { out.push([cur.key, cur.value]); cur.continue(); } else res(out); };
-          c.onerror = () => rej(c.error);
-        });
-        await new Promise((res, rej) => {
-          const t = db.transaction('kv', 'readwrite'), st = t.objectStore('kv');
-          for (const [k, v] of all) st.put(v, k);
-          t.oncomplete = res; t.onerror = () => rej(t.error);
-        });
-        old.close(); indexedDB.deleteDatabase('winampify');
-      } catch {}
-    }
+    const { db } = await openDb('soranix');
     return db;
   })());
   const run = async (mode, fn) => {
@@ -5503,6 +6918,7 @@ async function playWithRadio(r) {
 }
 async function extendRadio(cur, now) {
   if (RADIO.busy) return; RADIO.busy = true;
+  if (isShown('eq') && !UPN.items.length) renderUpNext();
   try {
     const mix = await buildMix(cur);
     if (!RADIO.on) return;
@@ -5512,7 +6928,7 @@ async function extendRadio(cur, now) {
     // handing it a new list restarts playback, which in the middle of a song is an audible stutter
     RADIO.resync = true;
     showMsg(`UP NEXT: ${mix.length} SONGS LIKE ${RADIO.seed}`.toUpperCase(), 3000);
-  } finally { RADIO.busy = false; }
+  } finally { RADIO.busy = false; if (isShown('eq')) loadUpNext(); }
 }
 /* The mix reaches Spotify in the last moment of the song that's playing: the next song starts from
    the new list (one request, as before), and nothing restarts in the middle of a song. Pressing
@@ -5624,7 +7040,7 @@ async function spwRoute(path) {
     const d = (await spq('fetchPlaylist', { uri: 'spotify:playlist:' + id, offset: off, limit: lim, enableWatchFeedEntrypoint: false }))?.playlistV2;
     if (!d?.content) throw new Error('playlist not readable');
     SPW.plName[id] = { name: d.name || '', owner: d.ownerV2?.data?.name || '' };   // (a playlist opened from a link shows its name)
-    const items = d.content.items.map(x => { const t = pfTrack(x.itemV2?.data); return { added_at: x.addedAt?.isoString || null, is_local: !t, item: t, track: t }; });
+    const items = d.content.items.map(x => { const t = pfTrack(x.itemV2?.data); return { added_at: x.addedAt?.isoString || null, uid: x.uid || null, is_local: !t, item: t, track: t }; });
     return pfPage(u, items, d.content.totalCount ?? items.length, off, lim);
   }
   if (kind === 'artists' && !sub) {
@@ -5796,7 +7212,8 @@ const plainNotes = md => String(md || '')
 window.desktop?.onUpdate?.(async m => {
   if (m.state === 'available') {
     const later = LS.get('updLater');
-    if (!m.manual && later?.version === m.version && Date.now() - later.at < DAY) return;
+    // (Later quiets the twice-a-day check for a day; at every launch it's asked again)
+    if (!m.manual && !m.launch && later?.version === m.version && Date.now() - later.at < DAY) return;
     const notes = plainNotes(m.notes);
     const yes = await winConfirm(
       `Soranix ${m.version} is available (you have ${m.current}).\n\n` +
@@ -5898,13 +7315,94 @@ function toggleMute() {
   else { setVol(S.unmuteVol || 50); showMsg('VOLUME: ' + S.vol + '%', 1000); }
 }
 /* Ctrl+P: the Settings menu, opened at the main window's options button */
-/* Settings > Minimize to tray / Open when Windows starts (kept by the desktop app) */
+/* Settings > Close to tray / Open when Windows starts (kept by the desktop app) */
 let TRAYS = null;
+const OS_NAME = { darwin: 'your Mac', linux: 'your computer' }[window.desktop?.platform] || 'Windows';
 window.desktop?.tray?.().then(r => { TRAYS = r; }).catch(() => {});
 async function setTray(change) {
   try { TRAYS = await window.desktop.tray(change); } catch (e) { return showMsg('COULD NOT CHANGE IT: ' + e.message.toUpperCase(), 3000); }
-  if ('tray' in change) showMsg(TRAYS.tray ? 'MINIMIZE GOES TO THE TRAY' : 'MINIMIZE GOES TO THE TASKBAR', 2500);
-  if ('startup' in change) showMsg(TRAYS.startup ? 'SORANIX OPENS WHEN WINDOWS STARTS' : 'SORANIX NO LONGER OPENS WITH WINDOWS', 2500);
+  if ('tray' in change) showMsg(TRAYS.tray ? 'CLOSE KEEPS SORANIX IN THE TRAY' : 'CLOSE QUITS SORANIX', 2500);
+  if ('startup' in change) showMsg(TRAYS.startup ? `SORANIX OPENS WHEN ${OS_NAME.toUpperCase()} STARTS` : `SORANIX NO LONGER OPENS WITH ${OS_NAME.toUpperCase()}`, 2500);
+}
+/* Settings > Song on the taskbar button and Song popup (both off until turned on). One check a
+   second of what plays, whatever the service: S.track / S.pos / S.dur are kept by each of them. */
+let songExtrasKey = '', songExtrasLast = '';
+function songExtrasTick() {
+  const t = S.track, on = !!t && !S.stopped;
+  const artist = t ? (t.artists || []).map(a => a.name).join(', ') : '';
+  if (window.desktop?.taskbarSong) {
+    if (LS.get('taskbarSong', false) && on) window.desktop.taskbarSong({ title: `${artist ? artist + ' - ' : ''}${t.name} - Soranix`, pos: curPos(), dur: S.dur, paused: !!S.paused });
+    else if (songExtrasLast) window.desktop.taskbarSong(null);
+    songExtrasLast = LS.get('taskbarSong', false) && on ? 'on' : '';
+  }
+  const key = on ? (t.uri || t.id || t.name) : '';
+  if (key && key !== songExtrasKey && LS.get('songPopup', false) && window.desktop?.songPopup) {
+    const imgs = t.album?.images || [];
+    const c = SKIN.on ? SKIN.colors : {};
+    window.desktop.songPopup({ title: t.name, artist, img: (imgs[1] || imgs[0])?.url || '', bg: c.plBg, fg: c.plNormal, hi: c.plCurrent });
+  }
+  if (key) songExtrasKey = key;
+}
+function songExtrasStart() {
+  setInterval(() => { songExtrasTick(); resumeTick(); }, 1000);
+  addEventListener('beforeunload', () => resumeTick(true));
+  resumeCueStart();
+  // Settings > Sound output: the device chosen last time
+  if (LS.get('audioOut', '') && window.desktop?.audioOut) window.desktop.audioOut(LS.get('audioOut', ''));
+}
+function setSongExtra(k, on, msg) { LS.set(k, on); showMsg(msg, 2000); songExtrasTick(); }
+
+/* Settings > Resume where you left off: what plays is remembered (the list that plays is kept
+   anyway: plSrc / plLib), and on the next start Play picks it up at the same second, on the same
+   service. Nothing plays by itself; playing anything else forgets it. */
+let resumeSaved = 0;
+function resumeTick(now) {
+  if (S.cue && S.track && !S.stopped && !S.paused && !S.cue.going) S.cue = null;   // something else plays: the cue is gone
+  if (!LS.get('resume', false) || !S.track || S.stopped) return;
+  if (!now && Date.now() - resumeSaved < 5000) return;
+  resumeSaved = Date.now();
+  LS.set('resumeAt', { uri: S.track.uri, name: S.track.name, i: plIndexOfCurrent(), pos: Math.round(curPos()), src: S.src, row: curRow() });
+}
+function resumeCueStart() {
+  const r = LS.get('resume', false) && LS.get('resumeAt');
+  if (!r?.uri || !(r.pos >= 0)) return;
+  S.cue = r;
+  setTimeout(() => { if (S.cue === r && !S.track) showMsg(`PRESS PLAY TO PICK UP ${String(r.name || '').toUpperCase()} AT ${fmt(r.pos)}`, 6000); }, 4000);
+}
+// T.play from a stop: the remembered song, then the remembered second
+function resumeCuePlay() {
+  const c = S.cue;
+  if (!c || c.src !== S.src || c.row !== curRow()) { S.cue = null; return false; }
+  const i = sameTrack(S.now[c.i], c) ? c.i : S.now.findIndex(x => sameTrack(x, c));
+  if (i < 0) { S.cue = null; return false; }
+  c.going = true;
+  playIndex(i);
+  const t0 = Date.now();
+  const wait = setInterval(() => {
+    if (Date.now() - t0 > 20000 || S.cue !== c) { clearInterval(wait); if (S.cue === c) S.cue = null; return; }
+    if (!S.track || !sameTrack(S.track, c) || S.paused || !S.dur) return;
+    clearInterval(wait); S.cue = null;
+    const ms = Math.min(c.pos, Math.max(0, S.dur - 3000));
+    if (ms > 1000) { S.player.seek(ms); S.pos = ms; S.ts = performance.now(); showMsg('PICKED UP AT ' + fmt(ms), 2000); }
+  }, 250);
+  return true;
+}
+
+/* Settings > Sound output: which speakers or headphones Soranix plays to. Kept by name: each
+   frame that plays (Spotify's player, YouTube Music, this page) finds that device itself. */
+async function audioOutItems() {
+  let outs = [];
+  try { outs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput' && d.label && !/^(default|communications)$/.test(d.deviceId)); } catch {}
+  const cur = LS.get('audioOut', '');
+  const items = [{ label: `System default (as ${OS_NAME} sets it)`, check: !cur, fn: () => setAudioOut('') }];
+  for (const d of outs) items.push({ label: d.label, check: d.label === cur, fn: () => setAudioOut(d.label) });
+  if (cur && !outs.some(d => d.label === cur)) items.push({ label: cur + ' (not connected: the default plays)', check: true, disabled: true });
+  return items;
+}
+function setAudioOut(name) {
+  LS.set('audioOut', name);
+  window.desktop?.audioOut?.(name);
+  showMsg('SOUND OUTPUT: ' + (name || 'SYSTEM DEFAULT').toUpperCase(), 2500);
 }
 function openSettingsMenu() {
   const o = $('[data-cl="o"]') || $('#w-main');

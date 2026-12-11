@@ -104,6 +104,26 @@
     </div>
   </div>
 
+  <!-- ============ VISUALIZER (a big analyser, several looks) ============ -->
+  <div class="win classic hidden" id="w-vz" data-win="vz">
+    <div class="zoom">
+      <div class="title">
+        <span class="ridge"></span><span class="tname" data-px="VISUALIZER">VISUALIZER</span><span class="ridge"></span>
+        <span class="tbtn" data-act="shade" title="Shade">&#9633;</span>
+        <span class="tbtn" data-act="close" title="Close">&times;</span>
+      </div>
+      <div class="body upn-body">
+        <canvas id="vz-cv" title="Click: next look. Right-click: pick a look"></canvas>
+        <div class="upn-foot">
+          <span class="pb" id="vz-prev" title="Previous look" data-px>PREV</span>
+          <span class="pb" id="vz-next" title="Next look" data-px>NEXT</span>
+          <span class="pb" id="vz-rand" title="A look at random" data-px>RANDOM</span>
+          <span class="upn-count" id="vz-name"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ============ QUEUE (songs you added with "Add to queue") ============ -->
   <div class="win classic hidden" id="w-qu" data-win="qu">
     <div class="zoom">
@@ -162,7 +182,7 @@
       <div class="mx-main">
         <div class="mx-lists" id="mx-lists"></div>
         <div class="mx-right">
-          <div class="mx-head" id="mx-head"></div>
+          <div class="mx-headrow"><div class="mx-head" id="mx-head"></div><button class="np-dl mx-dlico" id="mx-dlico" title="Download this list's songs as audio files">&#x2913;</button></div>
           <div class="mx-songs" id="mx-songs"></div>
         </div>
       </div>
@@ -173,7 +193,10 @@
         <button class="btn sm" id="mx-add" title="Add this list to the end of the playlist window">Add to playlist window</button>
         <button class="btn sm" id="mx-ren">Rename</button>
         <button class="btn sm" id="mx-del">Delete</button>
-        <span class="mx-note">Spotify songs green, YouTube Music red. Drag songs here from the library.</span>
+        <button class="btn sm" id="mx-imp" title="Make a list from a playlist file (CSV from TuneMyMusic, Exportify and the like): each song is found on YouTube Music">Import...</button>
+        <button class="btn sm" id="mx-dl" title="Save this list's songs as audio files (M4A or MP3) on this PC">Download...</button>
+        <button class="btn sm" id="mx-sclink" title="Download from a SoundCloud link: a song, playlist, album, someone's tracks or likes">SoundCloud link...</button>
+        <span class="mx-note">Spotify green, YouTube Music red, SoundCloud orange, Local blue. Drag songs here from the library.</span>
       </div>
     </div>
   </div>
@@ -187,17 +210,30 @@
     <div class="body lib-body">
       <div class="login" id="login">
         <h2>Connect your Spotify account</h2>
-        <ol>
-          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and click <b>Create app</b>.</li>
-          <li>Add this <b>Redirect URI</b> exactly:<br><code id="redir"></code></li>
-          <li>Tick <b>Web API</b> and <b>Web Playback SDK</b>, then save.</li>
-          <li>Copy the app's <b>Client ID</b> and paste it here:</li>
-        </ol>
-        <div class="loginrow">
-          <input id="cid" placeholder="Client ID" spellcheck="false" autocomplete="off">
-          <button class="btn" id="b-login">Connect</button>
+        <div class="login-modes" id="login-modes">
+          <button class="btn login-tab on" id="lt-free" type="button">Spotify Free (no Client ID)</button>
+          <button class="btn login-tab" id="lt-prem" type="button">Spotify Premium (Client ID)</button>
         </div>
-        <p class="note">Needs Spotify Premium. Your login happens on Spotify's own page; this app never sees your password.</p>
+        <div class="login-pane" id="lp-free">
+          <p class="note">Use your Spotify library, playlists, Liked Songs and search with <b>no Premium</b> and <b>no Client ID</b>. Sound plays through YouTube Music.</p>
+          <p class="note">Signs in on Spotify's own web page (<code>open.spotify.com</code>); Soranix never sees your password. Works for both free and Premium accounts.</p>
+          <div class="loginrow">
+            <button class="btn" id="b-login-free" type="button">Sign in with Spotify Free</button>
+          </div>
+        </div>
+        <div class="login-pane hidden" id="lp-prem">
+          <ol>
+            <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and click <b>Create app</b>.</li>
+            <li>Add this <b>Redirect URI</b> exactly:<br><code id="redir"></code></li>
+            <li>Tick <b>Web API</b> and <b>Web Playback SDK</b>, then save.</li>
+            <li>Copy the app's <b>Client ID</b> and paste it here:</li>
+          </ol>
+          <div class="loginrow">
+            <input id="cid" placeholder="Client ID" spellcheck="false" autocomplete="off">
+            <button class="btn" id="b-login">Connect</button>
+          </div>
+          <p class="note">Needs Spotify Premium. Your login happens on Spotify's own page; this app never sees your password.</p>
+        </div>
         <p class="err" id="loginerr"></p>
       </div>
       <div class="libmain" id="libmain">
@@ -235,6 +271,8 @@
         <span class="npbtn" id="np-cover" title="Show / hide the cover art"><i></i>Cover art</span>
         <span class="npbtn" id="np-lyr" title="Show / hide the lyrics"><i></i>Lyrics</span>
         <span class="npbtn" id="np-video" title="Show the music video instead of the cover (YouTube Music)"><i></i>Video</span>
+        <span class="npbtn" id="np-chat" title="Show / hide song comments"><i></i>Comments</span>
+        <span class="np-dl" id="np-dl" title="Download this song as an audio file (M4A or MP3)">&#x2913;</span>
         <span class="lcdtag" id="lyr-mode"></span>
       </div>
       <div class="np-art" id="np-art"><img id="np-img" alt=""><img id="np-vid" alt=""></div>
@@ -264,6 +302,7 @@
         <canvas id="shadercv" hidden></canvas>
         <div class="md-overlays" id="md-overlays">
           <div class="md-lyr" id="md-lyr"><div class="cur"></div><div class="nxt"></div></div>
+          <div class="md-chat" id="md-chat"></div>
           <div class="md-msg" id="md-msg" role="status"><div id="md-status"></div><div id="md-hint"></div></div>
         </div>
       </div>
@@ -272,10 +311,35 @@
         <button class="btn sm" id="md-next" title="Next preset">&#9654;</button>
         <button class="btn sm" id="md-rand" title="Random preset">Random</button>
         <span class="npbtn" id="md-auto" title="Change preset every 20 seconds"><i></i>Auto</span>
+        <span class="npbtn" id="md-lyrics" title="Show the song's lyrics on the visualizer"><i></i>Lyrics</span>
+        <button class="btn sm md-fav" id="md-fav" title="Add this preset to your favorites (F)">&#9734;</button>
+        <button class="btn sm" id="md-favs" title="Your favorite presets: pick one to play it">&#9660;</button>
         <span class="md-name" id="md-name"></span>
         <button class="btn sm" id="md-engine" title="Switch visual engine">GLSL</button>
-        <button class="btn sm" id="md-full" title="Fullscreen (Esc to leave)">Fullscreen</button>
+        <button class="btn sm" id="md-full" title="Fullscreen (Esc to leave)">Full</button>
         <button class="btn sm" id="md-dual" title="Span two screens (Esc to leave)" hidden>Dual</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ SONG COMMENTS ============ -->
+  <div class="win lib chatwin hidden" id="w-chat" data-win="chat">
+    <div class="title">
+      <span class="ridge"></span><span class="tname">SORANIX COMMENTS</span><span class="ridge"></span>
+      <span class="tbtn" data-act="close" title="Close">&times;</span>
+    </div>
+    <div class="body chat-body" id="chat-body">
+      <div class="chat-topic" id="chat-topic">* Not in a channel</div>
+      <div class="chat-log" id="chat-log" tabindex="0"></div>
+      <div class="chat-input-row" id="chat-input-row">
+        <span class="chat-my-ts" id="chat-my-ts" title="Your comment will be pinned to this moment">[00:00]</span>
+        <input class="chat-in" id="chat-in" placeholder="Comment at current time... (Enter)" maxlength="260" spellcheck="false" autocomplete="off">
+        <button class="btn sm" id="chat-send" title="Pin comment at the current timestamp">Send</button>
+      </div>
+      <div class="chat-foot">
+        <span class="npbtn on" id="chat-filter" title="Filter spam-looking comments (repeats, emoji-only, link-only)"><i></i>Filter</span>
+        <button class="btn sm" id="chat-theme" title="Comments theme">Theme</button>
+        <button class="btn sm" id="chat-hide" title="Hide the Comments window">Hide</button>
       </div>
     </div>
   </div>
@@ -290,10 +354,16 @@
   </div>
 </div>
 <script src="ytm.js"></script>
+<script src="navidrome.js"></script>
 <script src="skin.js"></script>
+<script src="versions.js"></script>
 <script src="audio-telemetry.js"></script>
 <script src="shaders/shader-pack.js"></script>
 <script src="shader-core.js"></script>
 <script src="app.js"></script>
+<script src="spf.js"></script>
+<script src="local.js"></script>
+<script src="chat.js"></script>
+<script src="import-dl.js"></script>
 </body>
 </html>

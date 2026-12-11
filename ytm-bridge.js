@@ -89,9 +89,25 @@ if (!window.__sx) window.__sx = (() => {
         p.playVideo?.();
       }
       const d = p.getVideoData?.() || {}, v = V(), m = navigator.mediaSession?.metadata;
+      // real audio bitrate (kbps) and sample rate (kHz) from the active audio itag
+      let kbps = 0, khz = 0;
+      try {
+        const pr = p.getPlayerResponse?.();
+        const fmts = (pr?.streamingData?.adaptiveFormats || []).filter(f => /^audio\//i.test(f.mimeType || ''));
+        if (fmts.length) {
+          const sfn = p.getStatsForNerds?.() || {};
+          const itag = parseInt(sfn.audio_format || sfn.afmt || sfn.optimal_format || '', 10) || 0;
+          const cur = (itag && fmts.find(f => +f.itag === itag)) || fmts.slice().sort((a, b) => (b.averageBitrate || b.bitrate || 0) - (a.averageBitrate || a.bitrate || 0))[0];
+          if (cur) {
+            kbps = Math.round((cur.averageBitrate || cur.bitrate || 0) / 1000);
+            khz = Math.round((+cur.audioSampleRate || 0) / 1000);
+          }
+        }
+      } catch {}
       return {
         id: d.video_id || '', ps: p.getPlayerState(), ad: p.classList.contains('ad-showing'),
         pos: v ? Math.round(v.currentTime * 1000) : 0, dur: v && isFinite(v.duration) ? Math.round(v.duration * 1000) : 0,
+        kbps, khz,
         // the video's own details are always current; the media info (album, cover) only when
         // it's about the same song (it can lag behind after a song is loaded directly)
         title: d.title || m?.title || '', artist: (d.author || m?.artist || '').replace(/ - Topic$/, ''),
@@ -143,7 +159,13 @@ if (!window.__sx) window.__sx = (() => {
       return list.find(s => s.title.toLowerCase().includes(t)) || list[0] || null;
     },
     play() { P()?.playVideo(); }, pause() { P()?.pauseVideo(); },
-    seek(ms) { P()?.seekTo(ms / 1000, true); }, vol(v) { P()?.setVolume(v); P()?.unMute?.(); },
+    seek(ms) { P()?.seekTo(ms / 1000, true); },
+    // volume 0 is muted: YouTube's player turns "0 then unmute" back into 5, which can be heard
+    vol(v) {
+      v = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+      if (!v) { P()?.mute?.(); const el = V(); if (el) el.muted = true; return; }
+      P()?.setVolume(v); P()?.unMute?.(); const el = V(); if (el) el.muted = false;
+    },
     next() { P()?.nextVideo(); }, prev() { P()?.previousVideo(); },
     load(id, startMs) { P()?.loadVideoById(String(id), (Number(startMs) || 0) / 1000); },
     // get a song ready without playing it (a mixed playlist switching over in a moment)
@@ -158,10 +180,14 @@ if (!window.__sx) window.__sx = (() => {
     // Search by type, like YouTube Music's own filter buttons. "all" gives the mixed results.
     // Songs and videos come back as songs (see song()); albums, artists and playlists as
     // { type, id, name, sub, img }.
-    async find(q, filter) {
+    async find(q, filter) { return (await window.__sx.findPage(q, filter)).items.slice(0, 60); },
+    // one page of results and the token for the next (More); YouTube Music gives a next page for the
+    // filtered searches (Songs, Videos, Albums, Artists, Playlists), not for the mixed "All"
+    async findPage(q, filter, next) {
       const P_ = { songs: 'EgWKAQIIAWoMEA4QChADEAQQCRAF', videos: 'EgWKAQIQAWoMEA4QChADEAQQCRAF', albums: 'EgWKAQIYAWoMEA4QChADEAQQCRAF',
         artists: 'EgWKAQIgAWoMEA4QChADEAQQCRAF', playlists: 'EgeKAQQoAEABagwQDhAKEAMQBBAJEAU=' };
-      const j = await call('search', P_[filter] ? { query: String(q), params: P_[filter] } : { query: String(q) });
+      const j = next ? await call('search', { continuation: String(next) })
+        : await call('search', P_[filter] ? { query: String(q), params: P_[filter] } : { query: String(q) });
       const out = [];
       // "All": the top-result card lists songs without their artist (the card is the artist)
       const byCard = new Map();
@@ -195,7 +221,7 @@ if (!window.__sx) window.__sx = (() => {
           }
         } catch {}
       }
-      return out.slice(0, 60);
+      return { items: out, next: walk(j, 'nextContinuationData')[0]?.continuation || walk(j, 'continuationCommand')[0]?.token || null };
     },
     // YouTube Music's home page, the way its Discover view (and Limusic's) shows it: shelves like
     // "Listen again", "Mixed for you", "Albums for you", each a row of covers. Songs and videos

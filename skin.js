@@ -6,7 +6,7 @@
    as Winamp's own extra windows did; a skin without those keeps Soranix's frame, in its colours.
    Skins live in the Skins folder (main menu > Skins > Open the skins folder), or drop a .wsz on Soranix.
    Loaded before app.js; started from boot (skinStart). */
-const SKIN = { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [] };
+const SKIN = { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [], ready: null };
 
 /* ---- reading a .wsz: ZIP (stored or deflated), names without folders, any case */
 async function unzipSkin(buf) {
@@ -128,6 +128,7 @@ async function skinApply(name) {
   LS.set('skin', name);
   // the lyrics take the skin's colours too (unless another lyrics theme was picked)
   if (typeof setLyricsTheme === 'function') { const t = LS.get('lyrTheme', 'green'); setLyricsTheme(t === 'green' ? 'skin' : t, true); }
+  if (typeof setChatTheme === 'function') { const t = LS.get('chatTheme') || LS.get('lyrTheme', 'green'); setChatTheme(t === 'green' ? 'skin' : t, true); }
 }
 function skinOff(keepName) {
   if (!SKIN.on && !$('#skin-css')) return;
@@ -137,7 +138,8 @@ function skinOff(keepName) {
   $('#skin-css')?.remove();
   document.body.classList.remove('skinned', 'sk-gen', 'sk-pl', 'sk-eq');
   Object.assign(SKIN, { on: false, name: '', img: {}, url: {}, cut: {}, colors: {}, vis: [] });
-  if (typeof setLyricsTheme === 'function' && LS.get('lyrTheme', 'green') === 'skin') setLyricsTheme('skin', true);   // (shows Green)
+  if (typeof setLyricsTheme === 'function' && LS.get('lyrTheme', 'green') === 'skin') setLyricsTheme('skin', true);   // (shows Default)
+  if (typeof setChatTheme === 'function' && (LS.get('chatTheme') || LS.get('lyrTheme', 'green')) === 'skin') setChatTheme('skin', true);
   if (!keepName) { LS.set('skin', ''); skinRefresh(); }
 }
 // redraw what JavaScript draws (sliders, time, EQ curve)
@@ -191,17 +193,25 @@ function skinEqCurve(c, W, H, pts) {
 }
 
 /* ---- main menu > Skins, and dropping a .wsz on Soranix */
-let SKIN_LIST = [];
+let SKIN_LIST = [], SKIN_BUILTIN = [];
+// the skin Soranix wears until you pick another (one of the skins that come with it)
+const SKIN_DEFAULT = 'Classic.wsz';
 async function skinItems() {
   try { SKIN_LIST = await window.desktop.skins('list'); } catch { SKIN_LIST = []; }
+  try { SKIN_BUILTIN = await window.desktop.skins('builtin'); } catch { SKIN_BUILTIN = []; }
+  const item = n => ({ label: n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' '), check: SKIN.name === n, fn: () => skinUse(n) });
+  const mine = SKIN_LIST.filter(n => !SKIN_BUILTIN.includes(n));
   return [
     { label: 'Soranix (no skin)', check: !SKIN.on, fn: () => { skinOff(); showMsg('SKIN: SORANIX', 1500); } },
-    ...SKIN_LIST.map(n => ({ label: n.replace(/\.(wsz|zip)$/i, '').replace(/_/g, ' '), check: SKIN.name === n, fn: () => skinUse(n) })),
+    // the classic one and its colours first, then the rest that come with Soranix
+    ...SKIN_BUILTIN.filter(n => /^Classic\b/i.test(n)).sort((a, b) => (b === SKIN_DEFAULT) - (a === SKIN_DEFAULT)).map(item),
+    ...SKIN_BUILTIN.filter(n => !/^Classic\b/i.test(n)).map(item),
+    ...(mine.length ? ['-', ...mine.map(item)] : []),
     '-',
     { label: 'Get skins (Winamp Skin Museum)...', fn: () => window.open('https://skins.webamp.org/', '_blank') },
     { label: 'Load a skin file (.wsz)...', fn: skinPickFile },
     { label: 'Open the skins folder', fn: () => window.desktop.skins('folder') },
-    SKIN.on && { label: `Remove "${SKIN.name.replace(/\.(wsz|zip)$/i, '')}"...`, fn: skinRemove },
+    SKIN.on && SKIN_LIST.includes(SKIN.name) && { label: `Remove "${SKIN.name.replace(/\.(wsz|zip)$/i, '')}"...`, fn: skinRemove },
   ].filter(Boolean);
 }
 async function skinUse(n) {
@@ -230,7 +240,12 @@ function skinStart() {
     const f = [...(e.dataTransfer?.files || [])].find(f => /\.(wsz|zip)$/i.test(f.name)); if (!f) return;
     e.preventDefault(); e.stopPropagation(); skinAdd(f);
   }, true);
-  const n = LS.get('skin', ''); if (n) skinApply(n).catch(e => { console.warn('skin:', e); window.__skinErr = String(e?.stack || e); skinOff(); });
+  // (the windows stay hidden until it's on: no flash of Soranix's own look on start or when
+  // switching service, which restarts the page)
+  // Soranix wears the Classic skin by default (once for everyone; "Soranix (no skin)" in
+  // Skins still takes it off, and that choice stays)
+  if (!LS.get('skinDefV1')) { LS.set('skinDefV1', true); if (!LS.get('skin', '')) LS.set('skin', SKIN_DEFAULT); }
+  const n = LS.get('skin', ''); if (n) SKIN.ready = skinApply(n).catch(e => { console.warn('skin:', e); window.__skinErr = String(e?.stack || e); skinOff(); });
 }
 
 /* ---- the skin's look. Positions are Winamp 2's (the body starts under the 14 px title bar). */
@@ -253,6 +268,18 @@ body.skinned #w-main .main-body{height:102px;background:none}
 body.skinned #w-main .lcd{background:none;box-shadow:none;border:none}
 body.skinned #w-main .clutter{left:1px;top:0;height:43px;background:var(--sk-titlebar) -304px 0 no-repeat;box-shadow:none;border:none}
 body.skinned #w-main .clutter i{color:transparent}
+/* each letter at its own spot; lit while it's on (A: always on top, D: double size) or pressed,
+   from the skin's lit letters (titlebar.bmp, the staircase under the bar) */
+body.skinned #w-main .clutter{display:block}
+body.skinned #w-main .clutter i{position:absolute;left:0;width:8px;transform:none!important}
+body.skinned #w-main .clutter i[data-cl=o]{top:3px;height:8px} body.skinned #w-main .clutter i[data-cl=a]{top:11px;height:7px}
+body.skinned #w-main .clutter i[data-cl=i]{top:18px;height:7px} body.skinned #w-main .clutter i[data-cl=d]{top:25px;height:8px}
+body.skinned #w-main .clutter i[data-cl=v]{top:33px;height:7px}
+body.skinned #w-main .clutter i[data-cl=o]:active{background:var(--sk-titlebar) -304px -47px}
+body.skinned #w-main .clutter i[data-cl=a].on,body.skinned #w-main .clutter i[data-cl=a]:active{background:var(--sk-titlebar) -312px -55px}
+body.skinned #w-main .clutter i[data-cl=i]:active{background:var(--sk-titlebar) -320px -62px}
+body.skinned #w-main .clutter i[data-cl=d].on,body.skinned #w-main .clutter i[data-cl=d]:active{background:var(--sk-titlebar) -328px -69px}
+body.skinned #w-main .clutter i[data-cl=v]:active{background:var(--sk-titlebar) -336px -77px}
 body.skinned #w-main .playstate{left:17px;top:6px;width:9px;height:9px;border:none;background:var(--sk-playpaus) 0 0 no-repeat}
 body.skinned #w-main .playstate.paused{background-position:-9px 0}
 body.skinned #w-main .playstate.stopped{background-position:-18px 0}
@@ -331,11 +358,10 @@ body.skinned #w-main.minibar .mini-seek{left:226px;top:4px;right:auto;bottom:aut
 body.skinned #w-main.minibar .mini-seek i{background:none;min-width:3px}
 body.skinned #w-main.minibar .mini-seek i::after{content:"";position:absolute;right:0;top:0;width:3px;height:7px;background:var(--sk-titlebar) -20px -36px no-repeat}
 /* (Soranix's own Up Next and Discord buttons are in the library's header, in the skin's colours) */
-/* the service badge (click: switch Spotify / YouTube Music / SoundCloud) becomes the skin's own
-   logo in the same corner: an invisible button over it */
-body.skinned #w-main .badge{left:247px;top:75px;width:22px;height:19px;background:none!important;filter:none;border:none;box-shadow:none;border-radius:0}
+/* the service badge (click: switch Spotify / YouTube Music / SoundCloud / Local) stays Soranix's
+   own logo in the service's colour (green, red, orange, cyan), drawn over the skin's logo corner */
+body.skinned #w-main .badge{left:247px;top:73px}
 body.skinned #w-main .badge::after{display:none}
-body.skinned #w-main .badge:active{background:#fff2!important;transform:none}
 /* ===== equalizer (eqmain.bmp) ===== */
 body.skinned.sk-eq #w-eqz:not(.shaded) .zoom{background:var(--sk-eqmain) 0 0 no-repeat;border:none;box-shadow:none;height:116px}
 body.skinned.sk-eq #w-eqz .title{position:relative;padding:0;background:var(--sk-eqmain) 0 -134px no-repeat}
@@ -346,7 +372,8 @@ body.skinned.sk-eq #w-eqz .tbtn[data-act=shade]{left:254px}
 body.skinned.sk-eq #w-eqz .tbtn[data-act=close]{left:264px} body.skinned.sk-eq #w-eqz .tbtn[data-act=close]:active{background:var(--sk-eqmain) 0 -125px}
 body.skinned.sk-eq #w-eqz .eq-body{background:none}
 body.skinned.sk-eq #w-eqz .eqguides,body.skinned.sk-eq #w-eqz .db,body.skinned.sk-eq #w-eqz .eqlbl{visibility:hidden}
-body.skinned.sk-eq #w-eqz .led-btn,body.skinned.sk-eq #w-eqz .plain-btn{border:none;box-shadow:none;padding:0;background:var(--sk-eqmain) no-repeat}
+body.skinned.sk-eq #w-eqz .led-btn,body.skinned.sk-eq #w-eqz .plain-btn{border:none;box-shadow:none;padding:0;background-color:transparent;background-image:var(--sk-eqmain);background-repeat:no-repeat}
+/* (picture and repeat only: each button's own rule below sets where in eqmain.bmp it is) */
 body.skinned.sk-eq #w-eqz .led-btn > *,body.skinned.sk-eq #w-eqz .plain-btn > *{visibility:hidden}
 body.skinned.sk-eq #eq-on{left:14px;top:4px;width:26px;height:12px;background-position:-10px -119px}
 body.skinned.sk-eq #eq-on:active{background-position:-128px -119px}
@@ -395,31 +422,32 @@ body.skinned.sk-pl #w-pl .mini{position:absolute;left:3px;top:22px;width:60px;he
 body.skinned.sk-pl #w-pl .mini span{opacity:0}
 body.skinned.sk-pl #plcur{right:40px;left:auto;top:23px;color:var(--sk-c-text);background:none;border:none;box-shadow:none;font:7px/6px var(--mono)}
 /* ===== every other window (pop-ups too): the skin's general frame (gen.bmp) and colours (genex.bmp) ===== */
-body.skinned.sk-gen :is(.win.lib,.win.dlg),body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .zoom{border:none;box-shadow:0 6px 24px #0008;
+body.skinned.sk-gen :is(.win.lib,.win.dlg),body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .zoom{border:none;box-shadow:0 6px 24px #0008;
   background:var(--sc-gBL) left bottom no-repeat,var(--sc-gBR) right bottom no-repeat,var(--sc-gB) 0 100% repeat-x,
     var(--sc-gL) left top repeat-y,var(--sc-gR) right top repeat-y,var(--sk-c-winBg);padding:0 8px 14px 11px}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title{height:20px;margin:0 -8px 0 -11px;padding:0 6px 0 25px;position:relative;
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title{height:20px;margin:0 -8px 0 -11px;padding:0 6px 0 25px;position:relative;
   background:var(--sc-gTL) left top no-repeat,var(--sc-gTR) right top no-repeat,var(--sc-gTF) 0 0 repeat-x}
-body.skinned.sk-gen :is(.win.lib,.win.dlg):not(.active) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu):not(.active) .title{
+body.skinned.sk-gen :is(.win.lib,.win.dlg):not(.active) > .title,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz):not(.active) .title{
   background:var(--sc-gTLi) left top no-repeat,var(--sc-gTRi) right top no-repeat,var(--sc-gTFi) 0 0 repeat-x}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .ridge,body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title .ridge{visibility:hidden}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title .tname{flex:none;margin:auto;padding:0 25px;color:var(--sk-c-winText);
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .ridge,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .ridge{visibility:hidden}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tname,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tname{flex:none;margin:auto;padding:0 25px;color:var(--sk-c-winText);
   background:var(--sc-gTLE) left top no-repeat,var(--sc-gTRE) right top no-repeat,var(--sc-gTC) 0 0 repeat-x;height:20px;line-height:20px;font:bold 8px/20px var(--font)}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title .tbtn{position:absolute;top:4px;background:none;border:none;box-shadow:none;color:transparent;width:9px;height:9px}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title .tbtn[data-act=close]{right:3px}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close]:active,body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title .tbtn[data-act=close]:active{background:var(--sc-gClose)}
-body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]),body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .title .tbtn:not([data-act=close]){right:14px;opacity:.4}
-body.skinned.sk-gen .classic:is(#w-eq,#w-qu) .body{background:none}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn{position:absolute;top:4px;background:none;border:none;box-shadow:none;color:transparent;width:9px;height:9px}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close],body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn[data-act=close]{right:3px}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn[data-act=close]:active,body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn[data-act=close]:active{background:var(--sc-gClose)}
+body.skinned.sk-gen :is(.win.lib,.win.dlg) > .title .tbtn:not([data-act=close]),body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .title .tbtn:not([data-act=close]){right:14px;opacity:.4}
+body.skinned.sk-gen .classic:is(#w-eq,#w-qu,#w-vz) .body{background:none}
 /* colours inside: lists, tables, buttons, boxes */
 body.skinned :is(.win.lib,.win.dlg),body.skinned :is(.win.lib,.win.dlg) .body{color:var(--sk-c-winText)}
-body.skinned .tree,body.skinned .tablewrap,body.skinned .treehead,body.skinned .upn-list,body.skinned .lyr-body .lyr-text{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider)}
+body.skinned .tree,body.skinned .tablewrap,body.skinned .treehead,body.skinned .upn-list,body.skinned .lyr-body .lyr-text,body.skinned .chat-body:not([class*="lyrth-"]) .chat-log,body.skinned .chat-body.lyrth-green .chat-log{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider)}
+body.skinned .chat-body:not([class*="lyrth-"]) .chat-topic,body.skinned .chat-body.lyrth-green .chat-topic{background:var(--sk-c-headBg);color:var(--sk-c-headText);border-color:var(--sk-c-divider)}
 body.skinned .grid{color:var(--sk-c-itemFg)}
 body.skinned .grid th{background:var(--sk-c-headBg);color:var(--sk-c-headText);border-color:var(--sk-c-divider)}
 body.skinned .grid tr.sel td,body.skinned .tree .node.sel{background:var(--sk-c-selBg);color:var(--sk-c-itemFg)}
 body.skinned .tree .node:hover{background:color-mix(in srgb,var(--sk-c-selBg) 40%,transparent)}
 body.skinned .tree .grp{color:var(--sk-c-itemFg)}
 body.skinned .viewhead,body.skinned .viewhead .sub{color:var(--sk-c-winText)}
-body.skinned :is(.win.lib,.win.dlg) .btn,body.skinned .classic:is(#w-eq,#w-qu) .pb{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
+body.skinned :is(.win.lib,.win.dlg) .btn,body.skinned .classic:is(#w-eq,#w-qu,#w-vz) .pb{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
 body.skinned :is(.win.lib,.win.dlg) input{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider)}
 body.skinned :is(.win.lib,.win.dlg) ::-webkit-scrollbar-thumb{background:var(--sk-c-scrollFg)}
 body.skinned :is(.win.lib,.win.dlg) ::-webkit-scrollbar-track{background:var(--sk-c-scrollBg)}
@@ -432,6 +460,7 @@ body.skinned .dlg-msg,body.skinned .lyrs-list{background:var(--sk-c-itemBg);colo
 body.skinned .win.dlg .btn:not(.yellow){background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
 body.skinned .win.dlg .btn:not(.yellow):active{filter:brightness(1.3)}
 body.skinned .win.dlg .btn.yellow{background:var(--sk-c-selBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider);box-shadow:none}
+body.skinned .win.dlg .lyru-text{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider);box-shadow:none}
 body.skinned .win.dlg input:not([type]){background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider);box-shadow:none}
 body.skinned .win.dlg input:not([type]):focus{box-shadow:inset 0 0 0 1px var(--sk-c-selBg)}
 body.skinned .lyrs-row{color:var(--sk-c-itemFg);border-bottom-color:color-mix(in srgb,var(--sk-c-divider) 50%,transparent)}
@@ -442,6 +471,14 @@ body.skinned .lyrs-k.synced{color:var(--sk-c-itemFg)}
 body.skinned .lyrs-list::-webkit-scrollbar-thumb,body.skinned .dlg-msg::-webkit-scrollbar-thumb{background:var(--sk-c-scrollFg)}
 body.skinned .lyrs-list::-webkit-scrollbar-track,body.skinned .dlg-msg::-webkit-scrollbar-track{background:var(--sk-c-scrollBg)}
 body.skinned .lyrs-list,body.skinned .dlg-msg{scrollbar-color:var(--sk-c-scrollFg) var(--sk-c-scrollBg)}
+/* About Soranix: tabs and boxes in the skin's colours */
+body.skinned .about-tab{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider)}
+body.skinned .about-tab.on{background:var(--sk-c-selBg);color:var(--sk-c-itemFg)}
+body.skinned .about-box{background:var(--sk-c-itemBg);color:var(--sk-c-itemFg);border-color:var(--sk-c-divider);box-shadow:none;scrollbar-color:var(--sk-c-scrollFg) var(--sk-c-scrollBg)}
+body.skinned .about-box h4,body.skinned .about-ver,body.skinned .about-keys tr.kh td{color:var(--sk-c-winText)}
+body.skinned .about-keys td:first-child,body.skinned .about-box code{color:var(--sk-c-itemFg)}
+body.skinned .about-date{color:var(--sk-c-winText)}
+body.skinned .mdg-status,body.skinned .mdg-row.have .lyrs-t{color:var(--sk-c-winText)}
 /* lyrics, Skin theme: the skin's playlist colours (pledit.txt): its background, its normal text,
    the playing line in its "current" colour */
 body.skinned .lyrth-skin .lyr-text{background:var(--sk-c-plBg);border-color:#000;scrollbar-color:var(--sk-c-plNormal) var(--sk-c-plBg)}
@@ -459,6 +496,14 @@ body.skinned .lcdtag{background:var(--sk-c-plBg);color:var(--sk-c-plNormal);box-
 /* Up Next / Discord in the library header: the skin's button colours, its text colour for the light */
 body.skinned .th-tog i{background:var(--sk-c-itemBg);border-color:var(--sk-c-divider);box-shadow:none}
 body.skinned .th-tog.on i{background:var(--sk-c-itemFg);box-shadow:0 0 3px var(--sk-c-itemFg)}
+/* Now Playing's Cover art / Lyrics / Video / Comments switches and the download icon: the skin's buttons too */
+body.skinned .npbtn{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
+body.skinned .npbtn:active{background:var(--sk-c-selBg)}
+body.skinned .npbtn i{background:var(--sk-c-itemBg);border-color:var(--sk-c-divider);box-shadow:none}
+body.skinned .npbtn.on i{background:var(--sk-c-itemFg);box-shadow:0 0 3px var(--sk-c-itemFg)}
+body.skinned .np-dl{background:var(--sk-c-headBg);color:var(--sk-c-btnText);border-color:var(--sk-c-divider);box-shadow:none}
+body.skinned .np-dl:hover{color:var(--sk-c-itemFg)}
+body.skinned .np-dl:active{background:var(--sk-c-selBg)}
 /* MilkDrop fullscreen: no skin frame at the edges, just the picture */
 body.skinned .win.mdwin.md-full{background:#000!important;padding:0!important;box-shadow:none!important;border:none!important}
 /* the logo's service switch: the skin's window colours (each service keeps its own lit colour) */
