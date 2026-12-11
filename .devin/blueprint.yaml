@@ -1,0 +1,17 @@
+runs-on: windows
+shell: powershell
+maintenance: |
+  npm install
+knowledge:
+  - name: test
+    contents: |
+      node scripts\validate-audio-telemetry.js
+      node scripts\validate-milkdrop-ingestion-e2e.js
+      node_modules\electron\dist\electron.exe scripts\validate-shader-core.js
+      node scripts\normalize-shaders.js --input <dir> --output <dir> --manifest <file> --dry-run
+  - name: build
+    contents: |
+      node build.js
+  - name: notes
+    contents: |
+      node build.js requires a castLabs EVS account for VMP signing; npm start runs the app from the source folder.

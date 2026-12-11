@@ -48,7 +48,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'app.js', 'ytm.js', 'skin.js', 'style.css', 'manifest.json']);
+const PUBLIC = new Set(['index.html', 'app.js', 'ytm.js', 'skin.js', 'audio-telemetry.js', 'shader-core.js', 'ai-texture-worker.js', 'shaders/shader-pack.js', 'style.css', 'manifest.json']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.js$/.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';
@@ -80,6 +80,15 @@ function startServer() {
       let rel;
       try { rel = decodeURIComponent(new URL(req.url, ORIGIN).pathname).replace(/^\/+/, '') || 'index.html'; }
       catch { res.writeHead(400); return res.end(); }
+      if (rel === 'ai-texture/latest') {
+        const latest = AI_TEX.latest;
+        if (!latest) { res.writeHead(204); return res.end(); }
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+          'X-Soranix-Frame-Id': String(latest.id), 'Access-Control-Allow-Origin': ORIGIN,
+        });
+        return res.end(latest.data);
+      }
       if (!isPublic(rel)) { res.writeHead(404); return res.end('Not found'); }
       fs.readFile(path.join(ROOT, rel), (err, data) => {
         if (err) { res.writeHead(404); return res.end('Not found'); }
@@ -182,6 +191,173 @@ ipcMain.handle('gpu', (_e, fn, arg) => {
   }
   return { mode: GPU.mode, active: app.isHardwareAccelerationEnabled(), next: !gpuWantOff(), auto: GPU.auto || null, name: GPU.name || '', crashes: (GPU.crashes || []).length };
 });
+
+/* Local MilkDrop preset ingestion (%LOCALAPPDATA%\Soranix\presets\milkdrop).
+   Raw .milk files are hashed, converted to Butterchurn JSON once, cached by hash, indexed,
+   and malformed presets are quarantined with their parser trace instead of reaching WebGL. */
+const milkdropConverter = require('milkdrop-preset-converter');
+const crypto = require('crypto');
+const MILK = {
+  root: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'Soranix', 'presets', 'milkdrop'),
+  scan: null,
+  watcher: null,
+  watchTimer: 0,
+};
+MILK.raw = path.join(MILK.root, 'raw');
+MILK.compiled = path.join(MILK.root, 'compiled');
+MILK.indexFile = path.join(MILK.root, 'index.json');
+MILK.quarantineFile = path.join(MILK.root, 'quarantine.json');
+const milkEnsureDirs = () => { for (const d of [MILK.raw, MILK.compiled]) fs.mkdirSync(d, { recursive: true }); };
+const milkHash = data => crypto.createHash('sha256').update(data).digest('hex');
+const milkJsonRead = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
+const milkJsonWrite = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value, null, 1)); };
+function milkFiles(dir = MILK.raw, base = MILK.raw) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...milkFiles(file, base));
+    else if (/\.milk$/i.test(ent.name)) out.push({ file, rel: path.relative(base, file) });
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+async function milkConvertOne(item) {
+  const data = fs.readFileSync(item.file);
+  const hash = milkHash(data);
+  const id = 'local-' + hash.slice(0, 16);
+  const title = path.basename(item.rel, path.extname(item.rel));
+  const cached = path.join(MILK.compiled, hash + '.json');
+  const meta = {
+    id, title, name: item.rel.replace(/\.milk$/i, '') + ' [local]', file: item.rel, sha256: hash,
+    author: 'local preset', convertedAt: Date.now(), converter: 'milkdrop-preset-converter@0.1.2',
+  };
+  try {
+    let preset = milkJsonRead(cached, null);
+    if (!preset) {
+      const text = data.toString('utf8');
+      const author = text.match(/(?:^|\n)\s*author\s*=\s*([^\n;]+)/i);
+      if (author) meta.author = author[1].trim();
+      preset = await milkdropConverter.convertPreset(text);
+      if (!preset || typeof preset !== 'object' || !preset.baseVals) throw new Error('converter returned no Butterchurn preset');
+      fs.writeFileSync(cached, JSON.stringify(preset));
+    }
+    return { ok: true, meta, preset };
+  } catch (e) {
+    return {
+      ok: false,
+      meta,
+      error: {
+        message: e?.message || String(e),
+        trace: String(e?.stack || e).split('\n').slice(0, 8).join('\n'),
+      },
+    };
+  }
+}
+async function milkScan(force = false) {
+  milkEnsureDirs();
+  if (MILK.scan && !force) return MILK.scan;
+  MILK.scan = (async () => {
+    const files = milkFiles();
+    const results = [];
+    const queue = files.slice();
+    const workers = Array.from({ length: Math.min(4, Math.max(1, queue.length)) }, async () => {
+      while (queue.length) results.push(await milkConvertOne(queue.shift()));
+    });
+    await Promise.all(workers);
+    const entries = [], quarantine = [];
+    for (const r of results.filter(Boolean).sort((a, b) => a.meta.file.localeCompare(b.meta.file))) {
+      if (r.ok) entries.push({ ...r.meta, preset: r.preset });
+      else quarantine.push({ ...r.meta, error: r.error });
+    }
+    milkJsonWrite(MILK.indexFile, {
+      schema_version: 'soranix.milkdrop-index.v1', generatedAt: Date.now(), rawDir: MILK.raw,
+      entries: entries.map(({ preset, ...meta }) => meta),
+    });
+    milkJsonWrite(MILK.quarantineFile, { schema_version: 'soranix.milkdrop-quarantine.v1', generatedAt: Date.now(), entries: quarantine.map(({ preset, ...meta }) => meta) });
+    return { rawDir: MILK.raw, entries, quarantine };
+  })();
+  try { return await MILK.scan; } finally { MILK.scan = null; }
+}
+function milkWatch() {
+  if (MILK.watcher || !IS_WIN) return;
+  milkEnsureDirs();
+  try {
+    MILK.watcher = fs.watch(MILK.raw, { recursive: true }, () => {
+      clearTimeout(MILK.watchTimer);
+      MILK.watchTimer = setTimeout(() => {
+        milkScan(true).then(() => {
+          try { if (win && !win.isDestroyed()) win.webContents.send('milkdrop-event', { type: 'changed' }); } catch {}
+        }).catch(e => console.log('[milkdrop] scan failed:', e.message));
+      }, 500);
+    });
+  } catch (e) { console.log('[milkdrop] watcher unavailable:', e.message); }
+}
+ipcMain.handle('milkdrop', async (_e, fn) => {
+  if (fn === 'open-folder') { milkEnsureDirs(); return shell.openPath(MILK.raw); }
+  milkWatch();
+  return milkScan(fn === 'rescan');
+});
+
+/* Local AI texture bridge. A ComfyUI / StreamDiffusion worker connects to
+   ws://127.0.0.1:8765/tex-stream and sends SRNX-framed RGBA8/RGB8/WebP frames. */
+const AI_TEX = { server: null, clients: new Set(), dropped: 0, frames: 0, latest: null, nextId: 0 };
+function parseSrnxFrame(data) {
+  if (!Buffer.isBuffer(data) || data.length < 16 || data.toString('ascii', 0, 4) !== 'SRNX') return null;
+  const width = data.readUInt16LE(4), height = data.readUInt16LE(6), format = data.readUInt8(8);
+  const flags = data.readUInt8(9), seed = data.readUInt32LE(12);
+  if (!width || !height || width > 2048 || height > 2048 || ![0, 1, 2].includes(format)) return null;
+  const bytesPerPixel = format === 0 ? 4 : format === 1 ? 3 : 0;
+  let headerBytes = 16, sequence = 0;
+  if (bytesPerPixel) {
+    const expected = width * height * bytesPerPixel;
+    if (data.length === 20 + expected) { headerBytes = 20; sequence = data.readUInt32LE(16); }
+    else if (data.length !== 16 + expected) return null;
+  } else if (data.length >= 20) {
+    // WebP is compact-header by default; the longer form is only unambiguous for raw formats.
+    headerBytes = 16;
+  }
+  const payload = data.subarray(headerBytes);
+  if (!payload.length || payload.length > 2048 * 2048 * 4) return null;
+  const copy = payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);
+  return { width, height, format, flags, seed, sequence, payload: copy };
+}
+function startAiTextureServer() {
+  if (AI_TEX.server) return;
+  let WebSocket;
+  try { WebSocket = require('ws'); } catch (e) { console.log('[ai-texture] ws dependency unavailable:', e.message); return; }
+  try {
+    AI_TEX.server = new WebSocket.Server({ host: '127.0.0.1', port: 8765, path: '/tex-stream', maxPayload: 20 * 1024 * 1024 });
+    AI_TEX.server.on('connection', socket => {
+      AI_TEX.clients.add(socket);
+      console.log('[ai-texture] client connected');
+      socket.on('close', () => AI_TEX.clients.delete(socket));
+      socket.on('message', data => {
+        if (!AI_TEX.frames && !AI_TEX.dropped) console.log('[ai-texture] first socket message:', data.length, data.subarray(0, 8).toString('hex'));
+        const frame = parseSrnxFrame(data);
+        if (!frame) {
+          AI_TEX.dropped++;
+          if (AI_TEX.dropped <= 3) console.log('[ai-texture] dropped frame:', data.length, data.subarray(0, 8).toString('hex'));
+          return;
+        }
+        AI_TEX.frames++;
+        AI_TEX.latest = { id: ++AI_TEX.nextId, data: Buffer.from(data) };
+        try { if (win && !win.isDestroyed()) win.webContents.send('ai-texture-frame', { width: frame.width, height: frame.height, format: frame.format, flags: frame.flags, seed: frame.seed, sequence: frame.sequence, id: AI_TEX.nextId }); }
+        catch (e) { console.log('[ai-texture] renderer notification failed:', e.message); }
+      });
+    });
+    AI_TEX.server.on('error', e => console.log('[ai-texture] server error:', e.message));
+    console.log('[ai-texture] listening on ws://127.0.0.1:8765/tex-stream');
+  } catch (e) { console.log('[ai-texture] server unavailable:', e.message); }
+}
+app.on('before-quit', () => { try { AI_TEX.server?.close(); } catch {} });
+
+ipcMain.handle('gpu-memory', () => new Promise(resolve => {
+  execFile('nvidia-smi', ['--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { timeout: 2500 }, (error, stdout) => {
+    if (error) return resolve(null);
+    const [usedMiB, totalMiB, utilizationPercent] = String(stdout).trim().split(',').map(x => Number(String(x).trim()));
+    resolve({ usedMiB, totalMiB, utilizationPercent });
+  });
+}));
 
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -394,6 +570,7 @@ app.whenReady().then(async () => {
       backgroundThrottling: false,                // keep playback and timers running when the app isn't focused
     },
   });
+  startAiTextureServer();
   // Windows / macOS: clicks pass through until the mouse is over a Soranix window (the page
   // reports it). Linux can't forward mouse moves to an ignoring window, so there the layer's
   // X11 shape alone decides what it covers (see setShape below); start with almost nothing.

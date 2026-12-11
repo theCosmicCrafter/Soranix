@@ -501,7 +501,8 @@ html.desktop .win{filter:drop-shadow(0 3px 6px #0007)}
 .mdwin{width:560px;height:440px}
 .md-body{flex:1;display:flex;flex-direction:column;gap:4px;min-height:0;min-width:0;padding:4px}
 .md-stage{position:relative;flex:1;min-height:0;background:#000;border:1px solid #000;overflow:hidden;cursor:pointer}
-#mdcv{position:absolute;inset:0;width:100%;height:100%;display:block;image-rendering:auto}
+#mdcv,#shadercv{position:absolute;inset:0;width:100%;height:100%;display:block;image-rendering:auto}
+#shadercv[hidden],#mdcv[hidden]{display:none}
 .md-overlays{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 .md-msg{position:absolute;inset:auto 0 0;color:var(--g);font:12px var(--font);text-shadow:0 1px 2px #000}
 .md-msg > div:not(:empty){padding:6px 10px}
